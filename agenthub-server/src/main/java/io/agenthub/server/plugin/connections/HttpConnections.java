@@ -1,0 +1,114 @@
+package io.agenthub.server.plugin.connections;
+
+import io.agenthub.runtime.tool.ToolBinding;
+import io.agenthub.runtime.tool.http.HttpRequestSpec;
+import io.agenthub.runtime.tool.http.HttpTool;
+import io.agenthub.server.credential.RuntimeCredentials;
+import io.agenthub.server.plugin.CapabilityService.Capability;
+import io.agenthub.server.plugin.CapabilityService.HttpDetail;
+import java.io.IOException;
+import java.net.URI;
+import java.util.List;
+import java.util.Locale;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Component;
+
+/**
+ * HTTP 能力单元。能力可以自带服务地址、方法、请求头与模板（{@link HttpDetail}），
+ * 也可以只登记同源路径、沿用部署默认来源。凭据一律通过引用名在绑定时从部署配置解析，不进入能力记录。
+ */
+@Component
+public class HttpConnections {
+    private static final String DEMO_PATH = "/api/demo/report";
+    private static final String API_KEY_HEADER = "X-API-Key";
+
+    private final URI origin;
+    private final String token;
+    private final Environment environment;
+    private final RuntimeCredentials credentials;
+
+    HttpConnections(RuntimeCredentials credentials, Environment environment,
+                    @Value("${agenthub.http-origin}") String origin) {
+        this.origin = Connections.optionalUri(origin);
+        this.token = credentials.httpToken();
+        this.environment = environment;
+        this.credentials = credentials;
+    }
+
+    public boolean configured() {
+        return origin != null;
+    }
+
+    /** 校验并构造工具；演示路径指向本机服务的 /api/demo/report。 */
+    public ToolBinding binding(Capability capability) {
+        if ("demo".equals(capability.source()) && DEMO_PATH.equals(capability.operation())) {
+            int port = environment.getRequiredProperty("local.server.port", Integer.class);
+            return HttpTool.binding(capability.id(), capability.description(), Parameters.STATION,
+                    URI.create("http://127.0.0.1:" + port), capability.operation(), "");
+        }
+        if (!"external".equals(capability.source())) throw new IllegalArgumentException("无效的 HTTP 来源或路径");
+        if (capability.http() == null) {
+            if (origin == null) throw new IllegalArgumentException("尚未填写服务地址，也未配置部署默认 HTTP 来源（AGENTHUB_HTTP_ORIGIN）");
+            return HttpTool.binding(capability.id(), capability.description(), Parameters.STATION, origin,
+                    capability.operation(), token);
+        }
+        String[] auth = auth(capability.http());
+        return HttpTool.binding(capability.id(), capability.description(), spec(capability), auth[0], auth[1]);
+    }
+
+    /** 登记前的检查：配置合规、凭据可解析，并向服务地址发一次 HEAD 确认可达。 */
+    public String check(Capability capability) {
+        if (!"external".equals(capability.source())) return "使用内置演示数据，无需连接。";
+        if (capability.http() == null) {
+            if (origin == null) throw new IllegalArgumentException("请填写服务地址");
+            HttpTool.binding("check", "检查", Parameters.STATION, origin, capability.operation(), token);
+            return "使用部署默认 HTTP 来源 " + origin + "。";
+        }
+        String[] auth = auth(capability.http());
+        HttpRequestSpec spec = spec(capability);
+        HttpTool.binding("check", "检查", spec, auth[0], auth[1]);
+        int status;
+        try {
+            status = HttpTool.probe(spec.base(), auth[0], auth[1]);
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalArgumentException("配置有效，但无法连接服务：" + e.getMessage());
+        }
+        return "配置有效，服务可达（HTTP " + status + "）。" + describeParameters(spec);
+    }
+
+    private HttpRequestSpec spec(Capability capability) {
+        HttpDetail detail = capability.http();
+        URI base = Connections.optionalUri(detail.baseUrl());
+        if (base == null) throw new IllegalArgumentException("请填写 HTTP 服务地址，例如 https://report.example.com");
+        return new HttpRequestSpec(detail.method(), base, capability.operation(), detail.headers(),
+                detail.bodyTemplate(), detail.pick());
+    }
+
+    /** 按鉴权方式解析凭据，返回"鉴权头名、取值"。 */
+    private String[] auth(HttpDetail detail) {
+        String auth = detail.auth() == null || detail.auth().isBlank() ? "none" : detail.auth().toLowerCase(Locale.ROOT);
+        String secret = credentials.resolve(detail.credentialRef(), "HTTP");
+        switch (auth) {
+            case "none" -> {
+                if (!secret.isEmpty()) throw new IllegalArgumentException("鉴权方式为「无」时不应填写凭据引用名");
+                return new String[] {"", ""};
+            }
+            case "bearer" -> {
+                if (secret.isEmpty()) throw new IllegalArgumentException("Bearer 鉴权需要填写凭据引用名");
+                return new String[] {"Authorization", "Bearer " + secret};
+            }
+            case "apikey" -> {
+                if (secret.isEmpty()) throw new IllegalArgumentException("API Key 鉴权需要填写凭据引用名");
+                return new String[] {API_KEY_HEADER, secret};
+            }
+            default -> throw new IllegalArgumentException("不支持的鉴权方式：" + detail.auth() + "，可选 none、bearer、apikey");
+        }
+    }
+
+    private static String describeParameters(HttpRequestSpec spec) {
+        List<String> names = spec.parameters().stream().map(parameter -> parameter.name()).toList();
+        return names.isEmpty() ? "模板中没有参数，工具不需要输入。" : "工具参数：" + String.join("、", names) + "。";
+    }
+}

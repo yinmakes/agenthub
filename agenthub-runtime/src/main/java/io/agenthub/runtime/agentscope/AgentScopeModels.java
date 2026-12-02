@@ -1,0 +1,82 @@
+package io.agenthub.runtime.agentscope;
+
+import io.agenthub.runtime.api.RunResult;
+import io.agenthub.runtime.api.SkillDraftGenerator;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.extensions.model.dashscope.DashScopeChatModel;
+import java.time.Duration;
+import java.util.List;
+import java.util.Set;
+
+public final class AgentScopeModels implements SkillDraftGenerator {
+    private final String dashScopeKey;
+    private final String openAiBaseUrl;
+    private final String openAiCompletionsPath;
+    private final String openAiKey;
+    private final String modelName;
+
+    public AgentScopeModels(String dashScopeKey, String openAiBaseUrl, String openAiCompletionsPath,
+                            String openAiKey, String modelName) {
+        this.dashScopeKey = dashScopeKey == null ? "" : dashScopeKey;
+        this.openAiBaseUrl = openAiBaseUrl == null ? "" : openAiBaseUrl;
+        this.openAiCompletionsPath = openAiCompletionsPath == null ? "" : openAiCompletionsPath;
+        this.openAiKey = openAiKey == null ? "" : openAiKey;
+        this.modelName = modelName;
+    }
+
+    @Override
+    public String createDraft(String name, String request, List<String> capabilities) {
+        Model model = chatModel();
+        if (model == null) {
+            String tools = capabilities.isEmpty() ? "（尚无可选能力）" : String.join("、", capabilities);
+            return """
+                    ---
+                    name: %s
+                    description: 根据给定目标准备业务技能草稿，供测试与审核。
+                    ---
+                    # 任务目标
+                    %s
+
+                    ## 执行与核验
+                    1. 从已授权的能力中选择与目标相关的操作。可选能力：%s。
+                    2. 核对输入、数据来源和结果，有缺失就显式说明。
+                    3. 按用户要求交付结果。
+                    """.formatted(name, request.strip(), tools);
+        }
+        var response = model.stream(List.of(
+                Msg.builder().role(MsgRole.SYSTEM).textContent("""
+                        生成一个可审核的 Agent Skill 草稿。只输出 SKILL.md 全文，
+                        使用 YAML 头部 name 和 description，然后给出具体步骤和验收方法。
+                        name 必须是指定值，只能引用给定能力，无权执行任何操作。不要用围栏包装全文。
+                        """).build(),
+                Msg.builder().role(MsgRole.USER).textContent("name: " + name + "\n可引用能力: " + capabilities + "\n目标:\n" + request).build()),
+                List.of(), GenerateOptions.builder().build()).blockLast(Duration.ofSeconds(45));
+        if (response == null) throw new IllegalStateException("模型未返回技能草稿");
+        return response.getContent().stream().filter(TextBlock.class::isInstance)
+                .map(TextBlock.class::cast).map(TextBlock::getText).reduce("", String::concat).strip();
+    }
+
+    Model forRun(String skillId) {
+        Model model = chatModel();
+        return model != null ? model : new ReportDemoModel(skillId);
+    }
+
+    /** 真实模型的运行结果：模型给出了回答，且被调用的工具没有以失败告终。 */
+    RunResult outcome(String output, Set<String> successfulTools, Set<String> failedTools) {
+        return new RunResult(modelName, output, failedTools.isEmpty());
+    }
+
+    private Model chatModel() {
+        if (!openAiBaseUrl.isBlank()) {
+            return new OpenAiCompatibleModel(openAiBaseUrl, openAiCompletionsPath, openAiKey, modelName);
+        }
+        if (!dashScopeKey.isBlank()) {
+            return DashScopeChatModel.builder().apiKey(dashScopeKey).modelName(modelName).stream(false).build();
+        }
+        return null;
+    }
+}

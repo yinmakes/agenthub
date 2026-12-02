@@ -1,0 +1,37 @@
+server:
+  address: 127.0.0.1
+  port: ${AGENTHUB_PORT:18180}
+  error:
+    include-message: never
+spring:
+  application:
+    name: agenthub
+  datasource:
+    url: ${AGENTHUB_DB_URL:jdbc:h2:file:./data/catalog}
+    username: ${AGENTHUB_DB_USER:sa}
+    password: ${AGENTHUB_DB_PASSWORD:}
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/migration/V001__catalog.sql
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 3MB
+agenthub:
+  workspace: ${AGENTHUB_WORKSPACE:./data/workspaces}
+  dashscope-key: ${DASHSCOPE_API_KEY:}
+  model: ${AGENTHUB_MODEL:qwen-27b}
+  model-base-url: ${AGENTHUB_MODEL_BASE_URL:http://dev.aircloudlink.cn:9004}
+  model-completions-path: ${AGENTHUB_MODEL_COMPLETIONS_PATH:/v1/chat/completions}
+  model-api-key: ${AGENTHUB_MODEL_API_KEY:66ddf7e5-a964-4d42-9402-7d69e9315cfc}
+  http-origin: ${AGENTHUB_HTTP_ORIGIN:}
+  http-token: ${AGENTHUB_HTTP_TOKEN:}
+  mcp-endpoint: ${AGENTHUB_MCP_ENDPOINT:}
+  mcp-token: ${AGENTHUB_MCP_TOKEN:}
+  query:
+    url: ${AGENTHUB_QUERY_JDBC_URL:}
+    user: ${AGENTHUB_QUERY_JDBC_USER:}
+    password: ${AGENTHUB_QUERY_JDBC_PASSWORD:}
+    sql: ${AGENTHUB_QUERY_SQL:}
+    adhoc: ${AGENTHUB_QUERY_ADHOC:false}

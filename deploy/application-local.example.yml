@@ -1,0 +1,19 @@
+# 复制为 deploy/application-local.yml 后填入真实值；start.ps1 检测到该文件时会自动加载。
+# 外部数据源请使用只读账号；PG 连接会额外强制只读事务与 5 秒语句超时。
+server:
+  port: 18180
+spring:
+  datasource:
+    url: jdbc:h2:file:./data/catalog
+    username: sa
+agenthub:
+  workspace: ./data/workspaces
+  model: qwen-27b
+  http-origin: ""
+  mcp-endpoint: ""
+  query:
+    url: jdbc:postgresql://127.0.0.1:5432/your_db
+    user: your_readonly_user
+    password: ""
+    # 技能未定义查询时，是否允许 Agent 使用 db_query 自由只读查询
+    adhoc: false

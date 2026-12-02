@@ -1,0 +1,50 @@
+package io.agenthub.server.config;
+
+import io.agenthub.server.agent.AgentService;
+import io.agenthub.server.agent.AgentService.Agent;
+import io.agenthub.server.credential.RuntimeCredentials;
+import io.agenthub.server.execution.ExecutionService;
+import io.agenthub.server.execution.ExecutionService.RunSummary;
+import io.agenthub.server.plugin.CapabilityService;
+import io.agenthub.server.plugin.CapabilityService.Capability;
+import io.agenthub.server.skill.SkillService;
+import io.agenthub.server.skill.SkillService.Draft;
+import io.agenthub.server.skill.SkillService.ReleaseSummary;
+import java.util.List;
+import java.util.Map;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api")
+class StudioController {
+    private final RuntimeCredentials credentials;
+    private final CapabilityService capabilities;
+    private final SkillService skills;
+    private final AgentService agents;
+    private final ExecutionService execution;
+
+    StudioController(RuntimeCredentials credentials, CapabilityService capabilities, SkillService skills,
+                     AgentService agents, ExecutionService execution) {
+        this.credentials = credentials;
+        this.capabilities = capabilities;
+        this.skills = skills;
+        this.agents = agents;
+        this.execution = execution;
+    }
+
+    @GetMapping("/health")
+    Map<String, String> health() {
+        return Map.of("status", "UP");
+    }
+
+    @GetMapping("/studio")
+    Overview overview() {
+        return new Overview(credentials.mode(), credentials.modelName(), capabilities.configuredSources(),
+                capabilities.list(), skills.drafts(), skills.releases(), agents.list(), execution.recent());
+    }
+
+    record Overview(String mode, String model, Map<String, Boolean> externalSources, List<Capability> capabilities,
+                    List<Draft> drafts, List<ReleaseSummary> releases, List<Agent> agents, List<RunSummary> runs) {}
+}
