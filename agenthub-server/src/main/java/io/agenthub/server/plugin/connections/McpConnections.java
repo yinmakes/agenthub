@@ -3,6 +3,7 @@ package io.agenthub.server.plugin.connections;
 import io.agenthub.runtime.tool.ToolBinding;
 import io.agenthub.runtime.tool.mcp.McpToolAdapter;
 import io.agenthub.server.credential.RuntimeCredentials;
+import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.McpDetail;
 import java.net.URI;
@@ -50,9 +51,10 @@ public class McpConnections {
         if (!discover(capability).contains(capability.operation())) throw new IllegalArgumentException("请从 MCP 工具列表选择一个有效工具");
     }
 
-    public String check(Capability capability) {
+    public CapabilityConnections.Check check(Capability capability) {
         int count = discover(capability).size();
-        return "连接成功，服务提供 " + count + " 个工具" + (count == 0 ? "。" : "，请在发现结果中选择要登记的工具。");
+        return CapabilityConnections.Check.ok("连接成功，服务提供 " + count + " 个工具"
+                + (count == 0 ? "。" : "，请在发现结果中选择要登记的工具。"));
     }
 
     private URI endpoint(Capability capability) {

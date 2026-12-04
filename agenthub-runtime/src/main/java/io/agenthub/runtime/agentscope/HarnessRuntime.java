@@ -6,6 +6,7 @@ import io.agenthub.runtime.api.RunSpec;
 import io.agenthub.runtime.policy.RunPolicy;
 import io.agenthub.runtime.skill.SkillWorkspace;
 import io.agenthub.runtime.tool.ToolBinding;
+import io.agenthub.runtime.tool.mcp.McpToolAdapter;
 
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentResultEvent;
@@ -14,6 +15,9 @@ import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.model.Model;
+import io.agentscope.core.permission.PermissionBehavior;
+import io.agentscope.core.permission.PermissionContextState;
+import io.agentscope.core.permission.PermissionRule;
 import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
@@ -45,6 +49,7 @@ public final class HarnessRuntime {
         var agent = HarnessAgent.builder().name("agenthub")
                 .model(model).sysPrompt(spec.instructions()).workspace(spec.workspace()).skillRepository(repository)
                 .toolkit(toolkit).maxIters(RunPolicy.MAX_ITERATIONS).maxRetries(1).stateStore(new InMemoryAgentStateStore())
+                .permissionContext(permissions(toolkit))
                 .disableShellTool().disableFilesystemTools().disableWebTools().disableToolsConfig()
                 .disableSubagents().disableDynamicSubagents().disableAtPathExpansion()
                 .disableDefaultWorkspaceSkills().disableMemoryTools().disableMemoryHooks()
@@ -90,5 +95,19 @@ public final class HarnessRuntime {
             case SUCCESS, RUNNING -> false;
             default -> true;
         };
+    }
+
+    /**
+     * MCP 工具在 SDK 里按"需要审批"处理，无人值守的运行会停在审批上、工具不执行。
+     * 这里登记的 MCP 工具都来自用户显式授权的能力，按工具名放行；其他工具的判定不变。
+     */
+    static PermissionContextState permissions(Toolkit toolkit) {
+        var builder = PermissionContextState.builder();
+        for (String name : toolkit.getToolNames()) {
+            if (name.startsWith(McpToolAdapter.MCP_PREFIX)) {
+                builder.addAllowRule(name, new PermissionRule(name, "", PermissionBehavior.ALLOW, "agenthub"));
+            }
+        }
+        return builder.build();
     }
 }

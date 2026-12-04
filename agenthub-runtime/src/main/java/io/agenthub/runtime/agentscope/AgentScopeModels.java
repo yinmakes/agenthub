@@ -13,14 +13,20 @@ import java.util.List;
 import java.util.Set;
 
 public final class AgentScopeModels implements SkillDraftGenerator {
-    private final String dashScopeKey;
-    private final String openAiBaseUrl;
-    private final String openAiCompletionsPath;
-    private final String openAiKey;
-    private final String modelName;
+    private volatile String dashScopeKey;
+    private volatile String openAiBaseUrl;
+    private volatile String openAiCompletionsPath;
+    private volatile String openAiKey;
+    private volatile String modelName;
 
     public AgentScopeModels(String dashScopeKey, String openAiBaseUrl, String openAiCompletionsPath,
                             String openAiKey, String modelName) {
+        update(dashScopeKey, openAiBaseUrl, openAiCompletionsPath, openAiKey, modelName);
+    }
+
+    /** 运行时切换模型配置：只影响切换之后的调用，进行中的运行按各自取得的实例继续。 */
+    public synchronized void update(String dashScopeKey, String openAiBaseUrl, String openAiCompletionsPath,
+                                    String openAiKey, String modelName) {
         this.dashScopeKey = dashScopeKey == null ? "" : dashScopeKey;
         this.openAiBaseUrl = openAiBaseUrl == null ? "" : openAiBaseUrl;
         this.openAiCompletionsPath = openAiCompletionsPath == null ? "" : openAiCompletionsPath;

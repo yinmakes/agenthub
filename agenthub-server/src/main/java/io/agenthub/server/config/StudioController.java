@@ -2,7 +2,6 @@ package io.agenthub.server.config;
 
 import io.agenthub.server.agent.AgentService;
 import io.agenthub.server.agent.AgentService.Agent;
-import io.agenthub.server.credential.RuntimeCredentials;
 import io.agenthub.server.execution.ExecutionService;
 import io.agenthub.server.execution.ExecutionService.RunSummary;
 import io.agenthub.server.plugin.CapabilityService;
@@ -19,15 +18,15 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api")
 class StudioController {
-    private final RuntimeCredentials credentials;
+    private final ModelSettingsService modelSettings;
     private final CapabilityService capabilities;
     private final SkillService skills;
     private final AgentService agents;
     private final ExecutionService execution;
 
-    StudioController(RuntimeCredentials credentials, CapabilityService capabilities, SkillService skills,
+    StudioController(ModelSettingsService modelSettings, CapabilityService capabilities, SkillService skills,
                      AgentService agents, ExecutionService execution) {
-        this.credentials = credentials;
+        this.modelSettings = modelSettings;
         this.capabilities = capabilities;
         this.skills = skills;
         this.agents = agents;
@@ -41,10 +40,12 @@ class StudioController {
 
     @GetMapping("/studio")
     Overview overview() {
-        return new Overview(credentials.mode(), credentials.modelName(), capabilities.configuredSources(),
+        var status = modelSettings.status();
+        return new Overview(status.mode(), status.modelName(), status.overridden(), capabilities.configuredSources(),
                 capabilities.list(), skills.drafts(), skills.releases(), agents.list(), execution.recent());
     }
 
-    record Overview(String mode, String model, Map<String, Boolean> externalSources, List<Capability> capabilities,
-                    List<Draft> drafts, List<ReleaseSummary> releases, List<Agent> agents, List<RunSummary> runs) {}
+    record Overview(String mode, String model, boolean modelOverridden, Map<String, Boolean> externalSources,
+                    List<Capability> capabilities, List<Draft> drafts, List<ReleaseSummary> releases,
+                    List<Agent> agents, List<RunSummary> runs) {}
 }

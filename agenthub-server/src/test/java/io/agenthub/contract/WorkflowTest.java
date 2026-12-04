@@ -82,6 +82,23 @@ class WorkflowTest {
             var twoSources = call("POST", "agents", Map.of("name", "两个数据源", "instructions", "查产量",
                     "releaseId", "station-production-v1", "capabilityIds", List.of("production_db", "another_db")), 400);
             assertTrue(twoSources.path("message").asText().contains("最多绑定一个数据源"), twoSources::toString);
+
+            // 修改与删除：智能体可改可删；被引用的能力不能删，解除引用后可以删
+            var editedAgent = call("PUT", "agents/" + agent, Map.of("name", "验收（改）", "instructions", "生成报表并标注数据来源",
+                    "releaseId", release, "capabilityIds", List.of("production_by_station", "preview_report")), 200);
+            assertEquals("验收（改）", editedAgent.path("name").asText());
+            assertEquals(agent, editedAgent.path("id").asText());
+            assertEquals(2, editedAgent.path("capabilityIds").size());
+            var editedTwoSources = call("PUT", "agents/" + agent, Map.of("name", "x", "instructions", "y",
+                    "releaseId", "station-production-v1", "capabilityIds", List.of("production_db", "another_db")), 400);
+            assertTrue(editedTwoSources.path("message").asText().contains("最多绑定一个数据源"), editedTwoSources::toString);
+            var stillReferenced = call("DELETE", "capabilities/production_by_station", null, 400);
+            assertTrue(stillReferenced.path("message").asText().contains("引用"), stillReferenced::toString);
+            call("DELETE", "agents/" + agent, null, 204);
+            call("DELETE", "agents/" + agent, null, 404);
+            call("DELETE", "capabilities/external_read", null, 204);
+            // 历史运行保存的是当时的配置快照，删除智能体后仍可读取
+            assertEquals("SUCCEEDED", call("GET", "runs/" + published.path("id").asText(), null, 200).path("status").asText());
         }
     }
 
@@ -105,6 +122,6 @@ class WorkflowTest {
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)));
         var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response::body);
-        return json.readTree(response.body());
+        return response.body().isBlank() ? json.createObjectNode() : json.readTree(response.body());
     }
 }

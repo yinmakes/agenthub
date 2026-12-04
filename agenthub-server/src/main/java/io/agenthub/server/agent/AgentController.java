@@ -19,5 +19,17 @@ class AgentController {
         return agents.create(request.name(), request.instructions(), request.releaseId(), request.capabilityIds());
     }
 
+    /** 修改智能体：标识不变，其余内容重新校验后覆盖。 */
+    @PutMapping("/agents/{id}")
+    AgentService.Agent updateAgent(@PathVariable String id, @RequestBody AgentRequest request) {
+        return agents.update(id, request.name(), request.instructions(), request.releaseId(), request.capabilityIds());
+    }
+
+    @DeleteMapping("/agents/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteAgent(@PathVariable String id) {
+        agents.delete(id);
+    }
+
     record AgentRequest(String name, String instructions, String releaseId, List<String> capabilityIds) {}
 }

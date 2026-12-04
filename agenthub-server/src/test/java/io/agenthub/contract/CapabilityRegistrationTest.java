@@ -50,7 +50,12 @@ class CapabilityRegistrationTest {
                 exchange.getResponseBody().write(body);
             }
         });
+        // 服务地址本身对探活请求返回 200；具体路径仍由 /api/orders/ 处理。
+        upstream.createContext("/", exchange -> { try (exchange) { exchange.sendResponseHeaders(200, -1); } });
         upstream.start();
+        var refusing = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        refusing.createContext("/", exchange -> { try (exchange) { exchange.sendResponseHeaders(404, -1); } });
+        refusing.start();
         try (var context = (ServletWebServerApplicationContext) SpringApplication.run(AgentHubApplication.class,
                 "--server.port=0", "--server.address=127.0.0.1", "--agenthub.dashscope-key=",
                 "--agenthub.model-base-url=", "--agenthub.workspace=" + workspace,
@@ -66,6 +71,12 @@ class CapabilityRegistrationTest {
                     "http", Map.of("method", "GET", "baseUrl", origin, "auth", "bearer", "credentialRef", "ORDER_API_TOKEN")), 200);
             assertTrue(check.path("message").asText().contains("服务可达"), check::toString);
             assertTrue(check.path("message").asText().contains("orderId、station"), check::toString);
+            assertFalse(check.path("warning").asBoolean(), check::toString);
+            // 服务地址对探活返回错误状态码：能连上，但不能据此认为配置可用
+            var refused = call("POST", "capabilities/check", Map.of("kind", "HTTP", "source", "external", "operation", "/x",
+                    "http", Map.of("baseUrl", "http://127.0.0.1:" + refusing.getAddress().getPort())), 200);
+            assertTrue(refused.path("warning").asBoolean(), refused::toString);
+            assertTrue(refused.path("message").asText().contains("不代表请求路径可用"), refused::toString);
             var missing = call("POST", "capabilities/check", Map.of("kind", "HTTP", "source", "external", "operation", "/x",
                     "http", Map.of("baseUrl", origin, "auth", "bearer", "credentialRef", "NOT_DEFINED")), 400);
             assertTrue(missing.path("message").asText().contains("NOT_DEFINED"), missing::toString);
@@ -100,6 +111,34 @@ class CapabilityRegistrationTest {
             assertEquals("{\"no\":\"A-1\",\"station\":\"ST-001\"}", result.getOutput().stream().filter(TextBlock.class::isInstance)
                     .map(TextBlock.class::cast).map(TextBlock::getText).reduce("", String::concat).strip());
             assertEquals("/api/orders/A%201?station=ST-001 Bearer secret-token", seen.get());
+
+            // 修改：标识、类型和来源不变，描述与取值路径可以改，改完对装配立即生效
+            var updated = call("PUT", "capabilities/order_status", Map.of("id", "order_status", "description", "查询订单状态（改）",
+                    "kind", "HTTP", "source", "external", "operation", "/api/orders/{{orderId}}?station={{station}}",
+                    "http", Map.of("method", "GET", "baseUrl", origin, "auth", "bearer", "credentialRef", "ORDER_API_TOKEN",
+                            "pick", "$.data.no")), 200);
+            assertEquals("查询订单状态（改）", updated.path("description").asText());
+            assertEquals("$.data.no", updated.at("/http/pick").asText());
+            var changedKind = call("PUT", "capabilities/order_status", Map.of("id", "order_status", "description", "x",
+                    "kind", "JDBC", "source", "external", "operation", "datasource"), 400);
+            assertTrue(changedKind.path("message").asText().contains("类型和来源"), changedKind::toString);
+            call("PUT", "capabilities/not_registered", Map.of("id", "not_registered", "description", "x",
+                    "kind", "HTTP", "source", "external", "operation", "/x"), 404);
+            var updatedToolkit = new Toolkit();
+            assembler.assemble(List.of(context.getBean(CapabilityService.class).require("order_status")), pack)
+                    .forEach(binding -> binding.register(updatedToolkit));
+            var updatedInput = Map.<String, Object>of("orderId", "A-1", "station", "ST-001");
+            var updatedResult = updatedToolkit.getTool("order_status").callAsync(ToolCallParam.builder()
+                    .toolUseBlock(ToolUseBlock.builder().id("c3").name("order_status").input(updatedInput).build())
+                    .input(updatedInput).build()).block(Duration.ofSeconds(5));
+            assertNotNull(updatedResult);
+            assertEquals(ToolResultState.SUCCESS, updatedResult.getState(), updatedResult::toString);
+            assertEquals("A-1", updatedResult.getOutput().stream().filter(TextBlock.class::isInstance)
+                    .map(TextBlock.class::cast).map(TextBlock::getText).reduce("", String::concat).strip());
+
+            // 删除：没有被智能体引用的能力可以直接删，重复删除按缺失处理
+            call("DELETE", "capabilities/order_status", null, 204);
+            call("DELETE", "capabilities/order_status", null, 404);
 
             // 数据源：连接信息按能力配置，SQL 在登记时校验只读，运行时成为以能力标识命名的工具
             try (var connection = java.sql.DriverManager.getConnection("jdbc:h2:mem:registration-test;DB_CLOSE_DELAY=-1", "sa", "")) {
@@ -144,6 +183,7 @@ class CapabilityRegistrationTest {
             assertEquals("legacy_http", io.agenthub.server.plugin.CapabilityConnections.toolName(legacy));
         } finally {
             upstream.stop(0);
+            refusing.stop(0);
         }
     }
 
@@ -153,6 +193,6 @@ class CapabilityRegistrationTest {
                         ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)));
         var response = http.send(request.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(expected, response.statusCode(), response::body);
-        return json.readTree(response.body());
+        return response.body().isBlank() ? json.createObjectNode() : json.readTree(response.body());
     }
 }

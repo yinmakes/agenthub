@@ -7,8 +7,8 @@ AgentHub 采用按业务能力组织的模块化单体。Web 通过 HTTP 使用 
 | 场景 | 规则归属 | 如何扩展 |
 | --- | --- | --- |
 | 发布技能、编辑草稿 | `server.skill` 拥有草稿与发布版本，`runtime.skill` 负责标准技能包和工作目录 | 发布时复制当时的内容并分配版本 ID。修改草稿后，用旧版本绑定的 Agent 仍应跑出旧版本。 |
-| 创建 Agent | `server.agent` 拥有系统指令、发布版本 ID 和授权能力 ID | 通过 Skill、Plugin 的业务方法核实引用。Agent 的规则集中在创建或修改用例。 |
-| 登记与绑定能力 | `server.plugin` 管登记；`plugin.connections` 下每种能力单元一个连接类（HTTP、JDBC 数据源、MCP），`CapabilityConnections` 只做分发；`ToolAssembler` 把授权能力与技能版本组装成工具 | 登记时校验配置（`POST /api/capabilities/check` 可先测试连接）。执行时仅把本次快照中获准的能力交给装配器。凭据按引用名在绑定时解析，快照只记录能力配置。新增一种能力单元时加一个连接类和一个分发分支。 |
+| 创建 Agent | `server.agent` 拥有系统指令、发布版本 ID 和授权能力 ID | 通过 Skill、Plugin 的业务方法核实引用。Agent 的规则集中在创建或修改用例。修改与删除走同一套校验；历史运行保存的是配置快照，删除智能体不影响已有记录。 |
+| 登记与绑定能力 | `server.plugin` 管登记；`plugin.connections` 下每种能力单元一个连接类（HTTP、JDBC 数据源、MCP），`CapabilityConnections` 只做分发；`ToolAssembler` 把授权能力与技能版本组装成工具 | 登记时校验配置（`POST /api/capabilities/check` 可先测试连接）。登记后可以修改描述、操作和连接明细，标识、类型和来源不变，改完重新校验一次连接；删除前确认没有智能体引用，被引用时拒绝。执行时仅把本次快照中获准的能力交给装配器。凭据按引用名在绑定时解析，快照只记录能力配置。新增一种能力单元时加一个连接类和一个分发分支。 |
 | 数据源与技能查询 | 能力层只拥有"连到哪个库"（`JdbcConnections`），`runtime.source.QuerySource` 定义怎样安全地查，`runtime.skill.query` 定义技能包里的查询契约，`runtime.tool.query` 把二者装配成工具 | 技能包 `queries/queries.yaml` 声明查询与参数，`queries/*.sql` 写单条只读 SQL。发布时校验清单与 SQL 一致；运行时每个查询一个工具，另附数据源基础工具 `db_list_tables`、`db_describe_table`，`db_query` 仅在 `agenthub.query.adhoc` 开启时提供。一个 Agent 最多绑定一个数据源。 |
 | 发起和跟踪执行 | `server.execution` 拥有排队、运行快照、状态和工具事件 | 在入队前固定版本和授权集合，并用 `ToolAssembler.check` 校验工具名唯一与数据源可用。试跑只保留演示来源。Worker 使用快照，通过 `RunExecutor` 执行。 |
 | 模型与 SDK | `runtime.agentscope` 负责模型选择及 Harness 生命周期，`runtime.tool` 负责工具协议（`ReadOnlyTool` 为多参数只读基座） | 草稿生成通过 `SkillDraftGenerator` 调用。SDK 对象留在 Runtime，工具和 MCP 客户端按次装配与释放。 |
@@ -23,6 +23,10 @@ AgentHub 采用按业务能力组织的模块化单体。Web 通过 HTTP 使用 
 连接信息可以按能力登记：`Capability` 记录上的 `http`、`jdbc`、`mcp` 明细分别描述请求模板、库连接与可选的自定义 SQL、MCP 服务地址；缺省时沿用部署默认连接，旧格式记录因此无需迁移。明细里只出现凭据的**引用名**（部署配置中的属性名或环境变量名），`RuntimeCredentials.resolve` 在登记校验和运行装配时解析，能力记录、运行快照和接口响应都不含凭据值。自定义 SQL 复用技能查询的契约（`QueryDefinition` + `SqlGuard`），以能力标识命名成一个工具；参数从 `:param` 识别，类型由 `paramTypes` 声明。HTTP 模板里的 `{{参数名}}` 成为工具参数，路径值 URL 编码、请求体值 JSON 转义，鉴权头只能来自鉴权方式配置。
 
 只读由三层保证：数据库账号权限（部署要求只读账号）、PG 连接参数强制只读事务与语句超时、`SqlGuard` 在发布与执行时各校验一次单条 SELECT。
+
+## MCP 工具的审批
+
+AgentScope 把 MCP 工具当作需要审批的工具：无人值守的运行会停在审批上，工具不执行，本轮直接结束。运行时按工具名放行本次装配出的 MCP 工具——它们都来自用户显式授权的能力；其他工具的权限判定不变。`HarnessPermissionsTest` 固定了"有放行规则则允许、没有则仍停在审批"这个行为。将来要引入写操作时，按该用例另设审批点，不整体放开。
 
 ## 新增能力示例
 

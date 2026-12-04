@@ -4,6 +4,7 @@ import io.agenthub.runtime.tool.ToolBinding;
 import io.agenthub.runtime.tool.http.HttpRequestSpec;
 import io.agenthub.runtime.tool.http.HttpTool;
 import io.agenthub.server.credential.RuntimeCredentials;
+import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.HttpDetail;
 import java.io.IOException;
@@ -57,13 +58,13 @@ public class HttpConnections {
         return HttpTool.binding(capability.id(), capability.description(), spec(capability), auth[0], auth[1]);
     }
 
-    /** 登记前的检查：配置合规、凭据可解析，并向服务地址发一次 HEAD 确认可达。 */
-    public String check(Capability capability) {
-        if (!"external".equals(capability.source())) return "使用内置演示数据，无需连接。";
+    /** 登记前的检查：配置合规、凭据可解析，并向服务地址探活一次。 */
+    public CapabilityConnections.Check check(Capability capability) {
+        if (!"external".equals(capability.source())) return CapabilityConnections.Check.ok("使用内置演示数据，无需连接。");
         if (capability.http() == null) {
             if (origin == null) throw new IllegalArgumentException("请填写服务地址");
             HttpTool.binding("check", "检查", Parameters.STATION, origin, capability.operation(), token);
-            return "使用部署默认 HTTP 来源 " + origin + "。";
+            return CapabilityConnections.Check.ok("使用部署默认 HTTP 来源 " + origin + "。");
         }
         String[] auth = auth(capability.http());
         HttpRequestSpec spec = spec(capability);
@@ -75,7 +76,12 @@ public class HttpConnections {
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw new IllegalArgumentException("配置有效，但无法连接服务：" + e.getMessage());
         }
-        return "配置有效，服务可达（HTTP " + status + "）。" + describeParameters(spec);
+        String parameters = describeParameters(spec);
+        // 探活只请求服务地址本身，路径里的参数还没有取值；状态码不理想时不能当作配置可用。
+        return status < 400
+                ? CapabilityConnections.Check.ok("配置有效，服务可达（HTTP " + status + "）。" + parameters)
+                : new CapabilityConnections.Check("服务地址有响应，但返回 HTTP " + status
+                        + "；这只说明地址可达，不代表请求路径可用。" + parameters, true);
     }
 
     private HttpRequestSpec spec(Capability capability) {

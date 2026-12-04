@@ -10,6 +10,7 @@ import io.agenthub.runtime.tool.ToolBinding;
 import io.agenthub.runtime.tool.jdbc.JdbcTool;
 import io.agenthub.runtime.tool.query.QueryTools;
 import io.agenthub.server.credential.RuntimeCredentials;
+import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.JdbcDetail;
@@ -90,7 +91,7 @@ public class JdbcConnections {
     }
 
     /** 登记前的检查：真实连一次库并读取产品信息；有自定义 SQL 时一并校验参数。 */
-    public String check(Capability capability) {
+    public CapabilityConnections.Check check(Capability capability) {
         if (!isDataSource(capability) && !isLegacyTemplate(capability)) {
             throw new IllegalArgumentException("JDBC 能力的操作须为 " + DATASOURCE + "（数据源）");
         }
@@ -99,7 +100,7 @@ public class JdbcConnections {
             var params = queryDefinition(capability).params().stream().map(QueryParam::name).toList();
             message += "。自定义 SQL 只读校验通过" + (params.isEmpty() ? "" : "，参数：" + String.join("、", params));
         }
-        return message + "。";
+        return CapabilityConnections.Check.ok(message + "。");
     }
 
     /** 已授权的数据源能力 → 数据源。草稿试跑只会收到演示来源。 */

@@ -43,7 +43,7 @@ public class CapabilityConnections {
     }
 
     /** 页面"测试连接"：校验配置并实际连一次，返回说明文字。 */
-    String check(Capability capability) {
+    Check check(Capability capability) {
         Capability probe = new Capability(capability.id() == null ? "check" : capability.id(),
                 capability.description() == null || capability.description().isBlank() ? "连接检查" : capability.description(),
                 capability.kind(), capability.source() == null ? "external" : capability.source(),
@@ -55,9 +55,17 @@ public class CapabilityConnections {
             case MCP -> {
                 if (probe.operation() == null || probe.operation().isBlank()) yield mcp.check(probe);
                 mcp.validate(probe);
-                yield "连接成功，工具 " + probe.operation() + " 可用。";
+                yield Check.ok("连接成功，工具 " + probe.operation() + " 可用。");
             }
         };
+    }
+
+    /**
+     * 测试连接的结果。{@code warning} 为 true 表示"能连上"但不能据此认为配置可用，
+     * 例如服务地址对探活请求返回了错误状态码。
+     */
+    public record Check(String message, boolean warning) {
+        public static Check ok(String message) { return new Check(message, false); }
     }
 
     /** 数据源能力没有固定工具：它的工具由技能包在运行时派生，自带 SQL 时另有一个。 */

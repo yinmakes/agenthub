@@ -51,6 +51,11 @@ public class Catalog {
         if (affected != 1) throw new IllegalStateException("无法更新记录 " + id);
     }
 
+    /** 删除一条记录；记录不存在时按缺失处理，调用方通常先用 {@link #require} 确认。 */
+    public <T> void delete(Kind<T> kind, String id) {
+        if (jdbc.update("DELETE FROM catalog WHERE kind = ? AND id = ?", kind.name(), id) != 1) throw new MissingRecord();
+    }
+
     private String write(Object value) {
         try {
             return json.writeValueAsString(value);

@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -16,10 +17,12 @@ public class CapabilityService {
 
     private final Catalog catalog;
     private final CapabilityConnections connections;
+    private final ObjectProvider<CapabilityUsage> usage;
 
-    CapabilityService(Catalog catalog, CapabilityConnections connections) {
+    CapabilityService(Catalog catalog, CapabilityConnections connections, ObjectProvider<CapabilityUsage> usage) {
         this.catalog = catalog;
         this.connections = connections;
+        this.usage = usage;
     }
 
     /** 发现某个 MCP 服务暴露的工具；地址和令牌引用为空时使用部署默认服务。 */
@@ -28,7 +31,7 @@ public class CapabilityService {
     }
 
     /** 登记前的连接检查：校验配置并实际连一次，返回给页面显示的说明。 */
-    public String check(Capability capability) {
+    public CapabilityConnections.Check check(Capability capability) {
         if (capability.kind() == null) throw new IllegalArgumentException("请选择能力类型");
         return connections.check(capability);
     }
@@ -41,20 +44,51 @@ public class CapabilityService {
                 || BUILTIN_NAMES.contains(capability.id())) {
             throw new IllegalArgumentException("能力标识与运行时保留名称冲突");
         }
+        var normalized = normalize(capability);
+        connections.validate(normalized);
+        catalog.insert(CAPABILITIES, normalized.id(), normalized);
+        return normalized;
+    }
+
+    /**
+     * 修改已登记的能力。标识、类型和来源是能力的身份，登记后不再改变；
+     * 描述、操作和连接明细可以改，改完重新校验一次连接。
+     */
+    Capability update(String id, Capability incoming) {
+        Capability existing = catalog.require(CAPABILITIES, id);
+        if (incoming.kind() != existing.kind() || !java.util.Objects.equals(incoming.source(), existing.source())) {
+            throw new IllegalArgumentException("能力的类型和来源不能修改，请删除后重新登记");
+        }
+        var normalized = normalize(new Capability(existing.id(), incoming.description(), existing.kind(),
+                existing.source(), incoming.operation(), incoming.http(), incoming.jdbc(), incoming.mcp()));
+        connections.validate(normalized);
+        catalog.update(CAPABILITIES, id, normalized);
+        return normalized;
+    }
+
+    /** 删除一条能力。仍被智能体引用时拒绝，避免留下悬空授权。 */
+    void delete(String id) {
+        catalog.require(CAPABILITIES, id);
+        // 引用关系由智能体侧回答；用延迟查找，避免能力层与智能体在启动时互相等待。
+        var users = usage.getObject().agentsUsing(id);
+        if (!users.isEmpty()) {
+            throw new IllegalArgumentException("能力仍被智能体「" + String.join("」「", users) + "」引用，请先解除绑定");
+        }
+        catalog.delete(CAPABILITIES, id);
+    }
+
+    /** 校验通用字段，并只保留与类型对应的连接明细，避免一条能力携带别类的配置。 */
+    private static Capability normalize(Capability capability) {
         if (capability.description() == null || capability.description().isBlank()
                 || capability.description().length() > 300 || capability.kind() == null
                 || capability.source() == null || capability.operation() == null
                 || capability.operation().length() > 1000) {
             throw new IllegalArgumentException("请填写有效的能力描述、类型、来源和操作");
         }
-        // 只保留与类型对应的连接明细，避免一条能力携带别类的配置。
-        capability = new Capability(capability.id(), capability.description(), capability.kind(), capability.source(),
+        return new Capability(capability.id(), capability.description(), capability.kind(), capability.source(),
                 capability.operation(), capability.kind() == Kind.HTTP ? capability.http() : null,
                 capability.kind() == Kind.JDBC ? capability.jdbc() : null,
                 capability.kind() == Kind.MCP ? capability.mcp() : null);
-        connections.validate(capability);
-        catalog.insert(CAPABILITIES, capability.id(), capability);
-        return capability;
     }
 
     public List<Capability> list() {

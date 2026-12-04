@@ -24,8 +24,9 @@ class CapabilityController {
 
     /** 测试连接：按表单当前内容校验并实际连一次，不保存记录。 */
     @PostMapping("/capabilities/check")
-    Map<String, String> check(@RequestBody Capability capability) {
-        return Map.of("message", capabilities.check(capability));
+    Map<String, Object> check(@RequestBody Capability capability) {
+        var result = capabilities.check(capability);
+        return Map.of("message", result.message(), "warning", result.warning());
     }
 
     @GetMapping("/demo/report")
@@ -36,4 +37,17 @@ class CapabilityController {
     @PostMapping("/capabilities")
     @ResponseStatus(HttpStatus.CREATED)
     Capability capability(@RequestBody Capability capability) { return capabilities.register(capability); }
+
+    /** 修改已登记的能力：标识、类型和来源不变，其余内容重新校验后覆盖。 */
+    @PutMapping("/capabilities/{id}")
+    Capability update(@PathVariable String id, @RequestBody Capability capability) {
+        return capabilities.update(id, capability);
+    }
+
+    /** 删除能力。仍被智能体引用时拒绝，先解除绑定再删。 */
+    @DeleteMapping("/capabilities/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void delete(@PathVariable String id) {
+        capabilities.delete(id);
+    }
 }

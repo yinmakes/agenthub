@@ -68,9 +68,14 @@ public final class HttpTool {
         return ReadOnlyTool.binding(name, description, request.parameters(), input -> send(request, authHeader, authValue, input), FAILED);
     }
 
-    /** 探活：向服务地址发一个 HEAD，返回状态码；连接失败抛出异常。 */
+    /** 探活：向服务地址发一个 HEAD，返回状态码；连接失败抛出异常。服务不实现 HEAD（405 / 501）时改用 GET 再试一次。 */
     public static int probe(URI base, String authHeader, String authValue) throws IOException, InterruptedException {
-        var request = HttpRequest.newBuilder(base).timeout(RunPolicy.TOOL_TIMEOUT).method("HEAD", HttpRequest.BodyPublishers.noBody());
+        int status = probe("HEAD", base, authHeader, authValue);
+        return status == 405 || status == 501 ? probe("GET", base, authHeader, authValue) : status;
+    }
+
+    private static int probe(String method, URI base, String authHeader, String authValue) throws IOException, InterruptedException {
+        var request = HttpRequest.newBuilder(base).timeout(RunPolicy.TOOL_TIMEOUT).method(method, HttpRequest.BodyPublishers.noBody());
         if (authHeader != null && !authHeader.isBlank()) request.header(authHeader, authValue);
         return HTTP.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
     }

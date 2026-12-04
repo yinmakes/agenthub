@@ -10,6 +10,9 @@ import java.net.http.HttpClient;
 import java.util.List;
 
 public final class McpToolAdapter {
+    /** 登记后的 MCP 工具名统一以该前缀开头，用于与其他工具区分。 */
+    public static final String MCP_PREFIX = "mcp_";
+
     private McpToolAdapter() {}
 
     public static ToolBinding binding(String alias, URI endpoint, String tool, String token) {
@@ -47,7 +50,7 @@ public final class McpToolAdapter {
     }
 
     private static String mcpPrefix(String alias) {
-        return "mcp_" + alias + "-";
+        return MCP_PREFIX + alias + "-";
     }
 
     private static McpClientWrapper mcpClient(String name, URI endpoint, String token) {

@@ -1,6 +1,6 @@
 /* 能力接入：连接配置、能力列表与登记抽屉。 */
 import { api } from '../api.js';
-import { h, icon, tag, kindTag, drawer, field, select, input, textarea, empty } from '../ui.js';
+import { h, icon, tag, kindTag, drawer, confirmDialog, field, select, input, textarea, empty, toast } from '../ui.js';
 
 const KINDS = {
   HTTP: {
@@ -64,8 +64,8 @@ function connectionOf(capability) {
   return detail?.endpoint ? hostOf(detail.endpoint) : '部署默认服务';
 }
 
-function openRegister(ctx) {
-  const data = ctx.data;
+function openRegister(ctx, existing) {
+  const editing = !!existing;
   const kind = select('kind', Object.entries(KINDS).map(([key, value]) => [key, value.label]), 'HTTP');
   const source = select('source', [['demo', '内置演示'], ['external', '外部连接']], 'demo');
   const id = input('id', { placeholder: 'get_report', maxlength: 32, pattern: '[a-z][a-z0-9_]{0,31}', title: '小写字母开头，字母、数字或下划线' });
@@ -84,8 +84,10 @@ function openRegister(ctx) {
   const httpStatus = h('div', { class: 'field-hint' });
   const httpCheck = h('button', { class: 'btn secondary', type: 'button' }, icon('check'), '测试连接');
   const httpSection = h('div', { class: 'form-section', hidden: true },
-    grid(field('服务地址', baseUrl, { hint: '留空则使用部署默认来源。地址中不能带凭据或查询参数。' }), field('请求方法', method)),
-    grid(field('鉴权方式', auth), field('凭据引用名', httpToken, { hint: '部署配置中的环境变量名，例如 REPORT_API_TOKEN；实际值不在这里填写。' })),
+    h('h3', { class: 'section-title' }, 'HTTP 连接'),
+    field('服务地址', baseUrl, { hint: '留空则使用部署默认来源。地址中不能带凭据或查询参数。' }),
+    grid(field('请求方法', method), field('鉴权方式', auth)),
+    field('凭据引用名', httpToken, { hint: '部署配置中的环境变量名，例如 REPORT_API_TOKEN；实际值不在这里填写。' }),
     field('请求头', headers, { optional: '非敏感项' }),
     h('div', {}, h('button', { class: 'btn sm secondary', type: 'button', onclick: () => headerRow(headers) }, icon('plus'), '添加请求头')),
     field('请求体模板', body, { optional: 'POST / PUT 时使用' }),
@@ -98,15 +100,17 @@ function openRegister(ctx) {
   const jdbcStatus = h('div', { class: 'field-hint' });
   const jdbcCheck = h('button', { class: 'btn secondary', type: 'button' }, icon('check'), '测试连接');
   const jdbcSection = h('div', { class: 'form-section', hidden: true },
-    grid(field('JDBC URL', url), field('用户名', username, { hint: '建议使用只读账号。' })),
-    field('密码引用名', password, { hint: '部署配置中的环境变量名；密码本身不在这里填写，地址中也不能内嵌密码。' }),
+    h('h3', { class: 'section-title' }, '数据库连接'),
+    field('JDBC URL', url, { hint: '只读数据源的地址，不能内嵌密码。' }),
+    grid(field('用户名', username, { hint: '建议使用只读账号。' }), field('密码引用名', password, { hint: '部署配置中的环境变量名；密码本身不在这里填写。' })),
     h('div', { class: 'check-row' }, jdbcCheck, jdbcStatus));
 
   const sql = textarea('sql', '', { rows: 6, maxlength: 16384, required: false, placeholder: 'SELECT dept, SUM(amount) AS total\nFROM fact_expense WHERE period BETWEEN :start AND :end\nGROUP BY dept' });
   const sqlHint = h('div', { class: 'field-hint' });
   const paramTypes = h('div', { class: 'param-types', hidden: true });
   const sqlSection = h('div', { class: 'form-section', hidden: true },
-    field('自定义 SQL', sql, { optional: '可选', hint: sqlHint }),
+    h('h3', { class: 'section-title' }, '自定义 SQL'),
+    field('SQL 语句', sql, { optional: '可选', hint: sqlHint }),
     paramTypes);
 
   const endpoint = input('endpoint', { placeholder: 'https://mcp.example.com/mcp', maxlength: 500 });
@@ -114,7 +118,9 @@ function openRegister(ctx) {
   const discover = h('button', { class: 'btn secondary', type: 'button' }, icon('search'), '发现 MCP 工具');
   const discovered = h('div', { class: 'discovered' });
   const mcpSection = h('div', { class: 'form-section', hidden: true },
-    grid(field('服务地址', endpoint, { hint: '留空则使用部署默认服务。' }), field('令牌引用名', mcpToken, { hint: '部署配置中的环境变量名；实际值不在这里填写。' })));
+    h('h3', { class: 'section-title' }, 'MCP 服务'),
+    field('服务地址', endpoint, { hint: '留空则使用部署默认服务。' }),
+    field('令牌引用名', mcpToken, { hint: '部署配置中的环境变量名；实际值不在这里填写。' }));
 
   const kindSelect = kind.querySelector('select');
   const sourceSelect = source.querySelector('select');
@@ -144,7 +150,9 @@ function openRegister(ctx) {
     const key = kindSelect.value;
     const meta = KINDS[key];
     const external = sourceSelect.value === 'external';
-    sourceSelect.disabled = key === 'MCP';
+    // 编辑时类型和来源是能力的身份，不允许改；MCP 只支持外部连接。
+    kindSelect.disabled = editing;
+    sourceSelect.disabled = editing || key === 'MCP';
     if (key === 'MCP') sourceSelect.value = 'external';
     operationLabel.textContent = meta.operation;
     if (key === 'JDBC') { operation.value = 'datasource'; operation.readOnly = true; }
@@ -185,6 +193,7 @@ function openRegister(ctx) {
     status.textContent = '正在测试…';
     try {
       const result = await api('/capabilities/check', { method: 'POST', body: current() });
+      status.className = result.warning ? 'field-hint warn' : 'field-hint';
       status.textContent = result.message;
     } catch (failure) {
       status.className = 'field-hint warn';
@@ -207,28 +216,88 @@ function openRegister(ctx) {
   });
 
   const mcpDiscover = h('div', { class: 'form-section', hidden: true },
+    h('h3', { class: 'section-title' }, '工具发现'),
     h('div', { class: 'check-row' }, discover, h('span', { class: 'field-hint' }, '从服务返回的工具列表中选择要登记的工具')),
     discovered);
 
+  /* 编辑时把已有记录填进表单；标识、类型和来源保持原值并锁定。 */
+  function fill(capability) {
+    kindSelect.value = capability.kind;
+    sourceSelect.value = capability.source;
+    id.value = capability.id;
+    id.readOnly = true;
+    description.value = capability.description ?? '';
+    operation.value = capability.operation ?? '';
+    const detail = capability[capability.kind.toLowerCase()] ?? {};
+    if (capability.kind === 'HTTP') {
+      methodSelect.value = detail.method ?? 'GET';
+      authSelect.value = detail.auth ?? 'none';
+      baseUrl.value = detail.baseUrl ?? '';
+      httpToken.value = detail.credentialRef ?? '';
+      body.value = detail.bodyTemplate ?? '';
+      pick.value = detail.pick ?? '';
+      const entries = Object.entries(detail.headers ?? {});
+      entries.forEach(([name, value]) => headerRow(headers, name, value));
+      if (!entries.length) headerRow(headers);
+    } else if (capability.kind === 'JDBC') {
+      url.value = detail.url ?? '';
+      username.value = detail.username ?? '';
+      password.value = detail.credentialRef ?? '';
+      sql.value = detail.sql ?? '';
+    } else if (capability.kind === 'MCP') {
+      endpoint.value = detail.endpoint ?? '';
+      mcpToken.value = detail.credentialRef ?? '';
+    }
+  }
+
   drawer({
-    title: '登记能力',
-    description: '能力描述一个可供智能体调用的连接。连接凭据保存在部署配置中，不会写入能力记录。',
-    submitText: '登记',
+    title: editing ? '编辑能力' : '登记能力',
+    description: editing
+      ? '标识、类型和来源不可修改。保存后重新校验连接，已绑定它的智能体在下次运行时使用新配置。'
+      : '能力描述一个可供智能体调用的连接。连接凭据保存在部署配置中，不会写入能力记录。',
+    submitText: editing ? '保存' : '登记',
+    size: 'wide',
     content: h('div', { class: 'form-stack' },
-      grid(field('类型', kind), field('来源', source)),
-      field('能力标识', id),
-      field('用途', description),
-      field(operationLabel, operation, { hint: operationHint }),
+      h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '基本信息'),
+        grid(field('类型', kind), field('来源', source)),
+        field('能力标识', id, { hint: editing ? '标识是工具名的一部分，登记后不能修改。' : '小写字母开头，只能包含字母、数字和下划线。' }),
+        field('用途', description),
+        field(operationLabel, operation, { hint: operationHint })),
       httpSection, jdbcSection, sqlSection, mcpSection, mcpDiscover),
     onSubmit: async () => {
-      await api('/capabilities', { method: 'POST', body: current() });
+      const payload = current();
+      if (editing) await api('/capabilities/' + encodeURIComponent(existing.id), { method: 'PUT', body: payload });
+      else await api('/capabilities', { method: 'POST', body: payload });
       await ctx.load();
       ctx.rerender();
+      toast(editing ? '能力已更新' : '能力已登记');
     },
   });
-  headerRow(headers);
+  if (existing) fill(existing); else headerRow(headers);
   sync();
   sql.dispatchEvent(new Event('input'));
+  // 参数类型下拉由 SQL 重新生成，再把已保存的类型填回去。
+  const savedTypes = existing?.jdbc?.paramTypes ?? {};
+  paramTypes.querySelectorAll('select').forEach(control => {
+    if (savedTypes[control.dataset.param]) control.value = savedTypes[control.dataset.param];
+  });
+}
+
+async function remove(ctx, capability) {
+  const confirmed = await confirmDialog({
+    title: '删除能力',
+    message: `删除「${capability.id}」后无法恢复。仍被智能体引用时会被拒绝，需要先解除绑定。`,
+    confirmText: '删除',
+    danger: true,
+  });
+  if (!confirmed) return;
+  try {
+    await api('/capabilities/' + encodeURIComponent(capability.id), { method: 'DELETE' });
+    await ctx.load();
+    ctx.rerender();
+    toast('能力已删除');
+  } catch (failure) { toast(failure.message, 'error'); }
 }
 
 export function Capabilities(el, ctx) {
@@ -262,9 +331,12 @@ export function Capabilities(el, ctx) {
     h('td', {}, kindTag(capability.kind)),
     h('td', {}, tag(capability.source === 'demo' ? '内置演示' : '外部连接', capability.source === 'demo' ? 'neutral' : 'accent')),
     h('td', {}, h('span', { class: 'truncate mono', title: connectionOf(capability) }, connectionOf(capability))),
-    h('td', {}, h('span', { class: 'truncate', title: capability.description }, capability.description || '—'))));
+    h('td', {}, h('span', { class: 'truncate', title: capability.description }, capability.description || '—')),
+    h('td', { class: 'cell-actions' },
+      h('button', { class: 'btn sm secondary', onclick: () => openRegister(ctx, capability) }, '编辑'),
+      h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, capability) }, '删除'))));
   const table = h('table', { class: 'table' },
-    h('thead', {}, h('tr', {}, h('th', {}, '能力标识'), h('th', {}, '类型'), h('th', {}, '来源'), h('th', {}, '连接'), h('th', {}, '用途'))),
+    h('thead', {}, h('tr', {}, h('th', {}, '能力标识'), h('th', {}, '类型'), h('th', {}, '来源'), h('th', {}, '连接'), h('th', {}, '用途'), h('th', { class: 'cell-actions' }, '操作'))),
     h('tbody', {}, rows));
   cardBody.append(h('div', { class: 'table-wrap' }, table));
 }

@@ -1,6 +1,6 @@
 /* 应用入口：路由、壳状态与全局上下文。 */
 import { api } from './api.js';
-import { h, icon, closeOverlay, loading, alert } from './ui.js';
+import { h, icon, closeOverlay, loading, alert, drawer, field, input, toast } from './ui.js';
 import { RunsList, RunDetail, openRunDrawer } from './views/runs.js';
 import { SkillsList, SkillDetail } from './views/skills.js';
 import { AgentsList, AgentDetail } from './views/agents.js';
@@ -75,11 +75,100 @@ async function render() {
   }
 }
 
+/* 模型运行时切换：从侧边栏模型状态行进入，保存后立即对后续运行生效。 */
+async function openModelSettings(ctx) {
+  const status = await api('/model-settings');
+  const current = status.override ?? {
+    mode: status.deployed.mode,
+    modelName: status.deployed.modelName,
+    dashScopeKeyRef: '',
+    baseUrl: status.deployed.baseUrl,
+    completionsPath: status.deployed.completionsPath,
+    openAiKeyRef: '',
+  };
+
+  const modeSelect = h('select', { class: 'input', name: 'mode' },
+    [['DEMO', '离线演示'], ['DASHSCOPE', 'DashScope'], ['OPENAI', 'OpenAI 兼容']].map(([value, label]) => h('option', { value }, label)));
+  modeSelect.value = current.mode;
+  const modelName = input('modelName', { value: current.modelName ?? '', required: false, maxlength: 120, placeholder: status.deployed.modelName || '如 qwen-max' });
+  const dashRef = input('dashScopeKeyRef', { value: current.dashScopeKeyRef ?? '', required: false, maxlength: 64,
+    placeholder: status.dashScopeKeyConfigured ? '留空使用部署配置的 Key' : '部署未配置 Key，填环境变量名' });
+  const baseUrl = input('baseUrl', { value: current.baseUrl ?? '', required: false, maxlength: 300, placeholder: '如 https://api.example.com/v1' });
+  const completionsPath = input('completionsPath', { value: current.completionsPath ?? '', required: false, maxlength: 300, placeholder: '/v1/chat/completions' });
+  const openAiRef = input('openAiKeyRef', { value: current.openAiKeyRef ?? '', required: false, maxlength: 64,
+    placeholder: status.openAiKeyConfigured ? '留空使用部署配置的 Key' : '部署未配置 Key，填环境变量名' });
+
+  const keyHint = '引用名即部署配置中的属性名或环境变量名，真实密钥不经过页面。';
+  const nameField = field('模型名称', modelName, { optional: '离线演示可留空' });
+  const dashSection = h('div', { class: 'form-section' },
+    h('h3', { class: 'section-title' }, 'DashScope'),
+    field('DashScope Key 引用', dashRef, { hint: keyHint + (status.dashScopeKeyConfigured ? '部署已配置 Key，可留空。' : '部署未配置 Key，必须填写引用名。') }));
+  const openAiSection = h('div', { class: 'form-section' },
+    h('h3', { class: 'section-title' }, 'OpenAI 兼容'),
+    field('Base URL', baseUrl),
+    field('接口路径', completionsPath, { optional: '留空沿用部署配置' }),
+    field('API Key 引用', openAiRef, { hint: keyHint + (status.openAiKeyConfigured ? '部署已配置 Key，可留空。' : '部署未配置 Key，必须填写引用名。') }));
+
+  function sync() {
+    const mode = modeSelect.value;
+    nameField.hidden = mode === 'DEMO';
+    dashSection.hidden = mode !== 'DASHSCOPE';
+    openAiSection.hidden = mode !== 'OPENAI';
+    modelName.required = mode !== 'DEMO';
+    baseUrl.required = mode === 'OPENAI';
+    dashSection.querySelectorAll('input').forEach(control => { control.disabled = mode !== 'DASHSCOPE'; });
+    openAiSection.querySelectorAll('input').forEach(control => { control.disabled = mode !== 'OPENAI'; });
+  }
+  modeSelect.addEventListener('change', sync);
+  sync();
+
+  let panel = null;
+  const reset = async () => {
+    try {
+      await api('/model-settings', { method: 'DELETE' });
+      panel?.close();
+      await ctx.load();
+      toast('已恢复部署默认模型配置');
+    } catch (failure) { toast(failure.message, 'error'); }
+  };
+
+  panel = drawer({
+    title: '模型配置',
+    description: '在离线演示、DashScope 与 OpenAI 兼容之间切换，保存后对后续运行立即生效，重启后恢复部署默认。',
+    content: [
+      field('运行模式', h('div', { class: 'select' }, modeSelect)),
+      nameField, dashSection, openAiSection,
+      h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '部署默认'),
+        h('p', { class: 'field-hint' }, '部署配置由启动环境注入。恢复默认会清除本次运行时切换。'),
+        h('div', { style: { display: 'flex' } },
+          h('button', { class: 'btn secondary', type: 'button', onclick: reset }, icon('refresh'), '恢复部署默认'))),
+    ],
+    submitText: '保存并切换',
+    async onSubmit(form) {
+      await api('/model-settings', {
+        method: 'PUT',
+        body: {
+          mode: form.get('mode'),
+          modelName: form.get('modelName') ?? '',
+          dashScopeKeyRef: form.get('dashScopeKeyRef') ?? '',
+          baseUrl: form.get('baseUrl') ?? '',
+          completionsPath: form.get('completionsPath') ?? '',
+          openAiKeyRef: form.get('openAiKeyRef') ?? '',
+        },
+      });
+      await ctx.load();
+      toast('模型配置已切换，后续运行立即生效');
+    },
+  });
+}
+
 function paintSystem(data) {
   const model = document.getElementById('sys-model');
   const names = { DEMO: '离线演示模型', DASHSCOPE: data.model, OPENAI: data.model };
-  model.textContent = names[data.mode] ?? data.model ?? data.mode;
-  model.title = data.mode === 'DEMO' ? '未配置模型，运行使用离线演示' : `模型 ${data.model}（${data.mode === 'OPENAI' ? 'OpenAI 兼容' : 'DashScope'}）`;
+  model.textContent = (names[data.mode] ?? data.model ?? data.mode) + (data.modelOverridden ? ' ·已切换' : '');
+  model.title = data.modelOverridden ? `运行时已切换为 ${names[data.mode] ?? data.model}，重启后恢复部署配置` :
+    (data.mode === 'DEMO' ? '未配置模型，运行使用离线演示' : `模型 ${data.model}（${data.mode === 'OPENAI' ? 'OpenAI 兼容' : 'DashScope'}）`);
   document.getElementById('sys-model-dot').dataset.tone = data.mode === 'DEMO' ? 'warn' : 'ok';
   const sources = data.externalSources ?? {};
   document.getElementById('sys-connections').replaceChildren(...['HTTP', 'JDBC', 'MCP'].map(kind => {
@@ -90,5 +179,8 @@ function paintSystem(data) {
 }
 
 for (const link of document.querySelectorAll('.nav a')) link.prepend(icon(NAV_ICON[link.dataset.route]));
+document.getElementById('sys-model-row').addEventListener('click', () => {
+  openModelSettings(ctx).catch(failure => toast(failure.message, 'error'));
+});
 window.addEventListener('hashchange', render);
 if (location.hash) render(); else location.replace('#/runs');

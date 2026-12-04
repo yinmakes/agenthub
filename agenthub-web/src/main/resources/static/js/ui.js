@@ -138,14 +138,16 @@ export async function copyText(text, message = '已复制到剪贴板') {
 let openCloser = null;
 export function closeOverlay() { openCloser?.(); }
 
-export function drawer({ title, description, content, submitText = '确定', cancelText = '取消', busyText = '处理中…', onSubmit }) {
+export function drawer({ title, description, content, submitText = '确定', cancelText = '取消', busyText = '处理中…', size = 'default', onSubmit }) {
   closeOverlay();
   const trigger = document.activeElement;
   const error = h('div', { class: 'form-error', role: 'alert', hidden: true });
-  const submit = h('button', { class: 'btn primary', type: 'submit' }, submitText);
-  const form = h('form', { class: 'form' }, content, error);
+  // 提交按钮在 form 元素之外，用 form 属性建立关联，否则点击不会触发表单提交。
+  const formId = 'drawer-form-' + (++sequence);
+  const submit = h('button', { class: 'btn primary', type: 'submit', form: formId }, submitText);
+  const form = h('form', { class: 'form', id: formId }, content, error);
   const scrim = h('div', { class: 'scrim' });
-  const panel = h('aside', { class: 'drawer', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'drawer-title' },
+  const panel = h('aside', { class: `drawer drawer-${size}`, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'drawer-title' },
     h('div', { class: 'drawer-head' },
       h('div', {}, h('h2', { id: 'drawer-title' }, title), description && h('p', {}, description)),
       h('button', { class: 'btn ghost', type: 'button', 'aria-label': '关闭', onclick: () => close() }, icon('x'))),

@@ -97,6 +97,35 @@ class HttpToolTest {
     }
 
     @Test
+    void probeFallsBackToGetWhenTheServiceRefusesHead() throws Exception {
+        var methods = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/no-head", exchange -> {
+            try (exchange) {
+                methods.add(exchange.getRequestMethod());
+                exchange.sendResponseHeaders("HEAD".equals(exchange.getRequestMethod()) ? 405 : 200, -1);
+            }
+        });
+        server.createContext("/missing", exchange -> {
+            try (exchange) {
+                methods.add(exchange.getRequestMethod());
+                exchange.sendResponseHeaders(404, -1);
+            }
+        });
+        server.start();
+        try {
+            var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            assertEquals(200, HttpTool.probe(origin.resolve("/no-head"), null, null));
+            assertEquals(List.of("HEAD", "GET"), methods);
+            methods.clear();
+            assertEquals(404, HttpTool.probe(origin.resolve("/missing"), null, null));
+            assertEquals(List.of("HEAD"), methods);
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
     void rejectsUnsafeConfiguration() {
         var origin = URI.create("http://127.0.0.1:1");
         assertThrows(IllegalArgumentException.class, () -> new HttpRequestSpec("DELETE", origin, "/x", Map.of(), null, null).validate());

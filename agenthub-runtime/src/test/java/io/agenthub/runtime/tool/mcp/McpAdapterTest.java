@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.tool.ToolCallParam;
 import io.agentscope.core.tool.Toolkit;
@@ -36,6 +37,8 @@ class McpAdapterTest {
             var result = toolkit.getTool(alias).callAsync(ToolCallParam.builder().toolUseBlock(call)
                     .input(Map.of()).build()).block(Duration.ofSeconds(5));
             assertNotNull(result);
+            // MCP 工具返回的块状态是 RUNNING（运行时记为"已返回"并按成功处理），不是 SUCCESS
+            assertTrue(List.of(ToolResultState.SUCCESS, ToolResultState.RUNNING).contains(result.getState()), result::toString);
             assertTrue(result.getOutput().toString().contains("MCP service responded"));
         } finally {
             toolkit.closeMcpClients();
