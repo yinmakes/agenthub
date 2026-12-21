@@ -20,7 +20,8 @@ class ArchitectureTest {
     private static final Map<String, Set<String>> ALLOWED = Map.of(
             "agent", Set.of("skill", "plugin", "storage"),
             "skill", Set.of("plugin", "storage"),
-            "execution", Set.of("agent", "skill", "plugin", "storage"),
+            "execution", Set.of("agent", "skill", "plugin", "storage", "security"),
+            "eval", Set.of("agent", "skill", "execution", "storage", "security"),
             "plugin", Set.of("credential", "storage"),
             "security", Set.of(), "credential", Set.of(), "storage", Set.of());
 

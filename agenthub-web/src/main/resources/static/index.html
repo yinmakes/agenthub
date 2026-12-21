@@ -21,12 +21,19 @@
       </a>
       <nav class="nav" aria-label="主导航">
         <a href="#/runs" data-route="/runs">运行记录</a>
+        <a href="#/evals" data-route="/evals">评测</a>
         <a href="#/skills" data-route="/skills">技能</a>
         <a href="#/agents" data-route="/agents">智能体</a>
         <a href="#/capabilities" data-route="/capabilities">能力接入</a>
+        <a href="#/admin" data-route="/admin" id="nav-admin" hidden>系统管理</a>
       </nav>
       <div class="sidebar-foot">
         <div class="sys">
+          <div class="sys-row" id="sys-user-row" hidden>
+            <span class="sys-label" id="sys-user-role"></span>
+            <span class="sys-value" id="sys-user-name"></span>
+            <button type="button" class="btn ghost sys-logout" id="btn-logout" title="退出登录">退出</button>
+          </div>
           <button type="button" class="sys-row sys-model-row" id="sys-model-row" title="点击切换模型配置">
             <span class="dot" id="sys-model-dot"></span><span class="sys-label">模型</span><span class="sys-value" id="sys-model">正在连接</span>
           </button>
@@ -45,6 +52,7 @@
       <main id="content" class="content" tabindex="-1"></main>
     </div>
   </div>
+  <div id="auth-root" hidden></div>
   <div id="overlay-root"></div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
 </body>

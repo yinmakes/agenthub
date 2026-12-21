@@ -51,6 +51,13 @@ public class AgentService {
                 .map(Agent::name).toList();
     }
 
+    /** 引用了某个技能发布版本的智能体名称，用于在删除版本前确认没有悬空引用。 */
+    public List<String> referencingRelease(String releaseId) {
+        return list().stream()
+                .filter(agent -> releaseId.equals(agent.releaseId()))
+                .map(Agent::name).toList();
+    }
+
     private void check(Agent agent) {
         checkText(agent.name(), 80, "Agent 名称须为 1 至 80 字符");
         checkText(agent.instructions(), 4000, "系统指令须为 1 至 4000 字符");

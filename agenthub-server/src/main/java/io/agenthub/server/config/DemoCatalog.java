@@ -2,6 +2,10 @@ package io.agenthub.server.config;
 
 import io.agenthub.runtime.skill.SkillPack;
 import io.agenthub.server.agent.AgentService.Agent;
+import io.agenthub.server.eval.EvalService;
+import io.agenthub.server.eval.EvalService.Assertions;
+import io.agenthub.server.eval.EvalService.EvalCase;
+import io.agenthub.server.eval.EvalService.EvalSuite;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.connections.JdbcConnections;
@@ -35,6 +39,7 @@ class DemoCatalog implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         seedLegacyDemo();
         seedDataSourceDemo();
+        seedEvalDemo();
     }
 
     /** 旧版演示：单参数 SQL 模板能力。保留给已有数据，新技能请用数据源 + 查询定义。 */
@@ -96,5 +101,19 @@ class DemoCatalog implements ApplicationRunner {
         catalog.seed(RELEASES, release.id(), release);
         catalog.seed(AGENTS, SQL_DEMO_ID, new Agent(SQL_DEMO_ID, "产量查询助手（数据源版）",
                 "使用技能定义的查询工具回答产量问题，不要自行猜测数据。", release.id(), List.of("production_db")));
+    }
+
+    private void seedEvalDemo() {
+        var suite = new EvalSuite("station-production-regression", "采油站产量基础回归集",
+                "验证预置生产报表与数据源查询技能的核心调用与输出口径。",
+                "production-demo",
+                List.of(
+                        new EvalCase("st-001", "ST-001 产量与报表结构", "生成 ST-001 生产报表",
+                                new Assertions(List.of("production_by_station", "preview_report"), List.of(),
+                                        List.of("128.50"), List.of(), true, null, null)),
+                        new EvalCase("st-002", "ST-002 产量与报表结构", "生成 ST-002 生产报表",
+                                new Assertions(List.of("production_by_station"), List.of(),
+                                        List.of("95.75"), List.of(), true, null, null))));
+        catalog.seed(EvalService.SUITES, suite.id(), suite);
     }
 }

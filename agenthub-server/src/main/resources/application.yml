@@ -13,18 +13,19 @@ spring:
   sql:
     init:
       mode: always
-      schema-locations: classpath:db/migration/V001__catalog.sql
+      schema-locations: classpath:db/migration/V001__catalog.sql,classpath:db/migration/V002__runs_and_events.sql,classpath:db/migration/V003__evals.sql,classpath:db/migration/V004__auth_and_audit.sql,classpath:db/migration/V005__secrets.sql
   servlet:
     multipart:
       max-file-size: 2MB
       max-request-size: 3MB
 agenthub:
   workspace: ${AGENTHUB_WORKSPACE:./data/workspaces}
+  secret-key: ${AGENTHUB_SECRET_KEY:}
   dashscope-key: ${DASHSCOPE_API_KEY:}
   model: ${AGENTHUB_MODEL:qwen-27b}
-  model-base-url: ${AGENTHUB_MODEL_BASE_URL:http://dev.aircloudlink.cn:9004}
+  model-base-url: ${AGENTHUB_MODEL_BASE_URL:}
   model-completions-path: ${AGENTHUB_MODEL_COMPLETIONS_PATH:/v1/chat/completions}
-  model-api-key: ${AGENTHUB_MODEL_API_KEY:66ddf7e5-a964-4d42-9402-7d69e9315cfc}
+  model-api-key: ${AGENTHUB_MODEL_API_KEY:}
   http-origin: ${AGENTHUB_HTTP_ORIGIN:}
   http-token: ${AGENTHUB_HTTP_TOKEN:}
   mcp-endpoint: ${AGENTHUB_MCP_ENDPOINT:}
@@ -35,3 +36,9 @@ agenthub:
     password: ${AGENTHUB_QUERY_JDBC_PASSWORD:}
     sql: ${AGENTHUB_QUERY_SQL:}
     adhoc: ${AGENTHUB_QUERY_ADHOC:false}
+  auth:
+    enabled: ${AGENTHUB_AUTH_ENABLED:false}
+    admin-user: ${AGENTHUB_ADMIN_USER:}
+    admin-password: ${AGENTHUB_ADMIN_PASSWORD:}
+    session-hours: ${AGENTHUB_SESSION_HOURS:24}
+    allowed-origins: ${AGENTHUB_ALLOWED_ORIGINS:}

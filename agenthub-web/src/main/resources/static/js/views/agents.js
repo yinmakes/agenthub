@@ -131,7 +131,10 @@ function releaseName(data, releaseId) {
 }
 
 export function AgentsList(el, ctx) {
-  ctx.setActions(h('button', { class: 'btn primary', onclick: () => openEditor(ctx) }, icon('plus'), '新建智能体'));
+  const canBuild = ctx.can('build');
+  if (canBuild) {
+    ctx.setActions(h('button', { class: 'btn primary', onclick: () => openEditor(ctx) }, icon('plus'), '新建智能体'));
+  }
   const state = { query: '' };
   const search = h('input', {
     class: 'input', type: 'search', placeholder: '搜索智能体', 'aria-label': '搜索智能体',
@@ -145,7 +148,7 @@ export function AgentsList(el, ctx) {
     const data = ctx.data;
     if (!data.agents.length) {
       cardBody.replaceChildren(empty('agents', '还没有智能体', '智能体把技能版本与能力组合成一个可运行的助手。',
-        h('button', { class: 'btn primary', onclick: () => openEditor(ctx) }, icon('plus'), '新建智能体')));
+        canBuild ? h('button', { class: 'btn primary', onclick: () => openEditor(ctx) }, icon('plus'), '新建智能体') : null));
       return;
     }
     const query = state.query.trim().toLowerCase();
@@ -165,8 +168,8 @@ export function AgentsList(el, ctx) {
         h('td', { class: 'cell-actions' }, h('button', {
           class: 'btn sm secondary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }),
         }, icon('play', 13), '运行'),
-        h('button', { class: 'btn sm secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
-        h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, agent, () => ctx.rerender()) }, '删除'))))));
+        canBuild && h('button', { class: 'btn sm secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
+        canBuild && h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, agent, () => ctx.rerender()) }, '删除'))))));
     cardBody.replaceChildren(h('div', { class: 'table-wrap' }, table));
     if (!list.length) cardBody.replaceChildren(empty('search', '没有匹配的智能体', '调整搜索关键词。'));
   }
@@ -178,17 +181,19 @@ export function AgentDetail(el, ctx, [id]) {
   const agent = data.agents.find(item => item.id === id);
   if (!agent) { el.append(notFound('这个智能体', '#/agents', '智能体列表')); return; }
   ctx.setTitle('智能体详情', agent.name);
+  const canBuild = ctx.can('build');
   ctx.setActions(
     h('button', { class: 'btn primary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }) }, icon('play'), '运行'),
-    h('button', { class: 'btn secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
-    h('button', { class: 'btn ghost', onclick: () => remove(ctx, agent, () => ctx.navigate('/agents')) }, '删除'));
+    ...(canBuild ? [
+      h('button', { class: 'btn secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
+      h('button', { class: 'btn ghost', onclick: () => remove(ctx, agent, () => ctx.navigate('/agents')) }, '删除'),
+    ] : []));
 
   const release = data.releases.find(item => item.id === agent.releaseId);
   const runs = data.runs.filter(run => run.agentId === agent.id).slice(0, 8);
   const capabilities = agent.capabilityIds.map(capabilityId => data.capabilities.find(item => item.id === capabilityId) ?? { id: capabilityId, kind: 'HTTP', description: '', source: 'unknown' });
 
   const totalRuns = data.runs.filter(run => run.agentId === agent.id).length;
-  const sourceLabel = value => (value === 'demo' ? '内置演示' : value === 'external' ? '外部连接' : value);
 
   const instructionCard = h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '系统指令')),
@@ -220,8 +225,7 @@ export function AgentDetail(el, ctx, [id]) {
       ? h('div', { class: 'item-list' }, capabilities.map(capability => h('div', { class: 'item' },
         h('div', { class: 'item-body' },
           h('div', { class: 'item-title' }, kindTag(capability.kind), h('span', { class: 'mono' }, capability.id)),
-          h('div', { class: 'item-desc' }, capability.description || '无描述')),
-        tag(sourceLabel(capability.source), 'neutral'))))
+          h('div', { class: 'item-desc' }, capability.description || '无描述')))))
       : alert('warn', '没有绑定能力，智能体只能依靠模型自身回答。')));
 
   el.append(h('div', { class: 'detail' },

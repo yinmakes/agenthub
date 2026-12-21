@@ -1,9 +1,10 @@
 /* 运行记录：列表、详情与新建运行抽屉。 */
 import { api } from '../api.js';
 import {
-  h, icon, badge, statusText, statusTone, isActive, relativeTime, absoluteTime, drawer, field, select, textarea,
-  empty, notFound, markdown, alert, copyText, toast,
+  h, icon, badge, tag, statusText, statusTone, isActive, relativeTime, absoluteTime, formatDuration, formatTokens,
+  drawer, field, select, textarea, empty, notFound, markdown, alert, copyText, toast,
 } from '../ui.js';
+import { openCaseFromRunDrawer } from './evals.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const SHORT = id => id.slice(0, 8);
@@ -43,7 +44,7 @@ const FILTERS = {
   ALL: () => true,
   ACTIVE: status => isActive(status),
   SUCCEEDED: status => status === 'SUCCEEDED',
-  FAILED: status => status === 'FAILED' || status === 'INTERRUPTED',
+  FAILED: status => status === 'FAILED' || status === 'INTERRUPTED' || status === 'CANCELLED',
 };
 
 export function RunsList(el, ctx) {
@@ -92,19 +93,24 @@ export function RunsList(el, ctx) {
       h('td', {}, h('a', { class: 'cell-main truncate', href: '#/runs/' + run.id, title: run.task }, run.task)),
       h('td', {}, h('span', { class: 'truncate', title: run.agentName }, run.agentName ?? '—')),
       h('td', {}, badge(run.status)),
+      h('td', {}, h('span', { class: 'muted mono' }, formatDuration(run.durationMs))),
+      h('td', {}, h('span', { class: 'muted mono' }, formatTokens(run.totalTokens))),
       h('td', {}, h('span', { class: 'muted' }, run.model ?? '—')),
       h('td', {}, h('span', { class: 'cell-time', title: absoluteTime(run.createdAt) }, relativeTime(run.createdAt))))));
     if (!list.length) {
-      tbody.append(h('tr', {}, h('td', { colspan: 5 }, empty('search', '没有匹配的运行记录', '调整搜索关键词或状态筛选。'))));
+      tbody.append(h('tr', {}, h('td', { colspan: 7 }, empty('search', '没有匹配的运行记录', '调整搜索关键词或状态筛选。'))));
     }
     cardBody.replaceChildren(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, '任务'), h('th', {}, '智能体'), h('th', {}, '状态'), h('th', {}, '模型'), h('th', {}, '时间'))),
+      h('thead', {}, h('tr', {}, h('th', {}, '任务'), h('th', {}, '智能体'), h('th', {}, '状态'), h('th', {}, '耗时'), h('th', {}, 'Token'), h('th', {}, '模型'), h('th', {}, '时间'))),
       tbody)));
   }
 
   let timer;
   async function tick() {
-    try { await ctx.load(); paint(); } catch { /* 下一轮再试 */ }
+    try {
+      ctx.data.runs = await api('/runs?limit=25');
+      paint();
+    } catch { /* 下一轮再试 */ }
     schedule();
   }
   function schedule() {
@@ -133,39 +139,111 @@ export async function RunDetail(el, ctx, [id]) {
   const output = h('div', { class: 'output-body' });
   const trace = h('ol', { class: 'timeline' });
   const traceCount = h('span', { class: 'count' });
+  let streamReplyId = null;
+  let streamBuffer = '';
 
   function paint(current) {
-    const { agent, release } = current.spec;
+    const agent = current.spec?.agent;
+    const release = current.spec?.release;
     ctx.setTitle('运行详情', current.task);
     status.replaceChildren(badge(current.status));
-    meta.replaceChildren(
-      metaItem('智能体', h('a', { href: '#/agents/' + agent.id }, agent.name)),
-      metaItem('技能', h('a', { href: '#/skills/' + encodeURIComponent(release.name) }, release.name), ` · ${SHORT(release.id)}`),
+    const metaItems = [];
+    if (agent) metaItems.push(metaItem('智能体', h('a', { href: '#/agents/' + agent.id }, agent.name)));
+    if (release) {
+      const versionLabel = release.id ? ` · ${SHORT(release.id)}` : ' · 草稿试跑';
+      metaItems.push(metaItem('技能', h('span', {},
+        h('a', { href: '#/skills/' + encodeURIComponent(release.name) }, release.name),
+        h('span', { class: 'muted' }, versionLabel))));
+    }
+    const modelCalls = current.trace.filter(event => event.kind === 'MODEL').length;
+    const toolCalls = current.trace.filter(event => (event.kind ?? 'TOOL') === 'TOOL').length;
+    const tokenText = current.totalTokens !== null && current.totalTokens !== undefined
+      ? `${formatTokens(current.totalTokens)}（入 ${formatTokens(current.inputTokens)} / 出 ${formatTokens(current.outputTokens)}）`
+      : '—';
+    metaItems.push(
       metaItem('模型', current.model ?? '—'),
+      metaItem('总耗时', h('span', { class: 'mono' }, formatDuration(current.durationMs))),
+      metaItem('Token 用量', h('span', { class: 'mono' }, tokenText)),
+      metaItem('调用次数', `${modelCalls} 模型 / ${toolCalls} 工具`),
       metaItem('发起时间', absoluteTime(current.createdAt)),
       metaItem('运行标识', h('span', { class: 'copy mono' }, SHORT(current.id),
         h('button', { type: 'button', 'aria-label': '复制完整运行标识', title: '复制完整标识', onclick: () => copyText(current.id) }, icon('copy', 13)))));
+    meta.replaceChildren(...metaItems);
     detailActions.replaceChildren(...[
-      h('button', { class: 'btn primary', onclick: () => ctx.openRunDrawer({ agentId: agent.id, task: current.task }) }, icon('refresh'), '重新运行'),
+      isActive(current.status) && h('button', {
+        class: 'btn secondary',
+        onclick: async event => {
+          const btn = event.currentTarget;
+          btn.disabled = true;
+          try {
+            run = await api('/runs/' + encodeURIComponent(current.id) + '/cancel', { method: 'POST' });
+            streamBuffer = '';
+            paint(run);
+            toast('已取消运行');
+            ctx.load().catch(() => {});
+          } catch (failure) {
+            toast(failure.message, 'error');
+            btn.disabled = false;
+          }
+        },
+      }, icon('stop', 14), '取消运行'),
+      agent && h('button', { class: 'btn primary', onclick: () => ctx.openRunDrawer({ agentId: agent.id, task: current.task }) }, icon('refresh'), '重新运行'),
+      agent && ctx.can('build') && !isActive(current.status) && h('button', { class: 'btn secondary', onclick: () => openCaseFromRunDrawer(ctx, current).catch(f => toast(f.message, 'error')) }, icon('evals', 14), '转为评测用例'),
       current.output && h('button', { class: 'btn secondary', onclick: () => copyText(current.output, '输出已复制') }, icon('copy'), '复制输出')].filter(Boolean));
 
     output.replaceChildren();
     if (current.error) output.append(alert('err', current.error));
     if (current.output) output.append(markdown(current.output));
-    else if (isActive(current.status)) {
+    else if (isActive(current.status) && streamBuffer) {
+      output.append(h('div', { class: 'pending' }, h('span', { class: 'spinner' }), '正在流式生成…'));
+      output.append(markdown(streamBuffer));
+    } else if (isActive(current.status)) {
       output.append(h('div', { class: 'pending' }, h('span', { class: 'spinner' }),
         current.trace.length ? '工具已返回，等待模型继续处理…' : '模型正在处理任务…'));
     } else if (!current.error) output.append(h('div', { class: 'muted' }, '本次运行没有输出。'));
 
-    traceCount.textContent = `${current.trace.length} 次调用`;
-    trace.replaceChildren(...current.trace.map(event => {
-      const tone = statusTone(event.status);
-      return h('li', { class: 'step', 'data-tone': tone },
-        h('span', { class: 'step-icon' }, icon(TRACE_ICON[tone] ?? 'info', 13)),
-        h('span', { class: 'step-name mono' }, event.tool),
-        h('span', { class: 'step-status' }, statusText(event.status)));
-    }));
-    if (!current.trace.length) trace.append(h('li', { class: 'trace-empty' }, '尚未调用工具'));
+    traceCount.textContent = `${current.trace.length} 步`;
+    trace.replaceChildren(...current.trace.map(renderTraceStep));
+    if (!current.trace.length) trace.append(h('li', { class: 'trace-empty' }, '尚未产生执行轨迹'));
+  }
+
+  function traceBlock(label, text) {
+    return h('div', { class: 'trace-block' },
+      h('div', { class: 'trace-block-head' },
+        h('span', {}, label),
+        h('button', { type: 'button', class: 'trace-copy', onclick: event => { event.stopPropagation(); copyText(text, `${label}已复制`); } }, icon('copy', 12), '复制')),
+      h('pre', { class: 'trace-code mono' }, text));
+  }
+
+  function renderTraceStep(event) {
+    const isModel = event.kind === 'MODEL';
+    const tone = statusTone(event.status);
+    const hasDetail = Boolean(event.input || event.output || event.totalTokens !== null && event.totalTokens !== undefined || event.truncated);
+    const metaParts = [];
+    if (event.durationMs !== null && event.durationMs !== undefined) metaParts.push(formatDuration(event.durationMs));
+    if (isModel && event.totalTokens !== null && event.totalTokens !== undefined) {
+      metaParts.push(`${formatTokens(event.totalTokens)} tok`);
+    }
+    const header = h('div', { class: 'step-main' },
+      h('span', { class: 'step-icon' }, icon(isModel ? 'sparkles' : (TRACE_ICON[tone] ?? 'info'), 13)),
+      h('div', { class: 'step-info' },
+        h('div', { class: 'step-title-row' },
+          tag(isModel ? '模型' : '工具', isModel ? 'info' : 'neutral'),
+          h('span', { class: 'step-name mono' }, event.tool)),
+        metaParts.length > 0 && h('div', { class: 'step-meta mono' }, metaParts.join(' · '))),
+      h('span', { class: 'step-status' }, statusText(event.status)));
+
+    if (!hasDetail) return h('li', { class: 'step', 'data-tone': tone }, header);
+    const body = h('div', { class: 'step-body' });
+    if (isModel && event.totalTokens !== null && event.totalTokens !== undefined) {
+      body.append(h('div', { class: 'trace-usage mono' },
+        `Token：输入 ${formatTokens(event.inputTokens)} · 输出 ${formatTokens(event.outputTokens)} · 合计 ${formatTokens(event.totalTokens)}`));
+    }
+    if (event.input) body.append(traceBlock('输入参数', event.input));
+    if (event.output) body.append(traceBlock(isModel ? '模型决策' : '返回结果', event.output));
+    if (event.truncated) body.append(h('div', { class: 'trace-truncated' }, '内容过长，已按安全上限截断'));
+    return h('li', { class: 'step step-expandable', 'data-tone': tone },
+      h('details', {}, h('summary', { class: 'step-summary' }, header), body));
   }
 
   el.append(h('div', { class: 'detail' },
@@ -180,12 +258,18 @@ export async function RunDetail(el, ctx, [id]) {
   paint(run);
 
   let alive = true;
-  (async () => {
+  let source = null;
+  let polling = false;
+  const seenTraceKeys = new Set(run.trace.map(ev => `${ev.kind ?? 'TOOL'}|${ev.callId ?? ''}|${ev.createdAt ?? ''}|${ev.tool}`));
+
+  async function fallbackPoll() {
+    if (polling) return;
+    polling = true;
     while (alive && isActive(run.status)) {
-      await sleep(1200);
+      await sleep(1500);
       if (!alive) return;
       try {
-        run = await api('/runs/' + id);
+        run = await api('/runs/' + encodeURIComponent(id));
         paint(run);
       } catch (failure) {
         toast(failure.message, 'error');
@@ -193,6 +277,63 @@ export async function RunDetail(el, ctx, [id]) {
       }
     }
     if (alive) ctx.load().catch(() => {});
-  })();
-  return () => { alive = false; };
+  }
+
+  if (isActive(run.status) && typeof EventSource !== 'undefined') {
+    source = new EventSource('/api/runs/' + encodeURIComponent(id) + '/stream');
+    source.addEventListener('snapshot', event => {
+      if (!alive) return;
+      run = JSON.parse(event.data);
+      seenTraceKeys.clear();
+      for (const ev of run.trace ?? []) seenTraceKeys.add(`${ev.kind ?? 'TOOL'}|${ev.callId ?? ''}|${ev.createdAt ?? ''}|${ev.tool}`);
+      paint(run);
+    });
+    source.addEventListener('status', event => {
+      if (!alive) return;
+      const data = JSON.parse(event.data);
+      run = { ...run, status: data.status };
+      paint(run);
+    });
+    source.addEventListener('trace', event => {
+      if (!alive) return;
+      const ev = JSON.parse(event.data);
+      const key = `${ev.kind ?? 'TOOL'}|${ev.callId ?? ''}|${ev.createdAt ?? ''}|${ev.tool}`;
+      if (!seenTraceKeys.has(key)) {
+        seenTraceKeys.add(key);
+        run = { ...run, trace: [...(run.trace ?? []), ev] };
+        paint(run);
+      }
+    });
+    source.addEventListener('delta', event => {
+      if (!alive) return;
+      const data = JSON.parse(event.data);
+      if (data.replyId && data.replyId !== streamReplyId) {
+        streamReplyId = data.replyId;
+        streamBuffer = '';
+      }
+      streamBuffer += data.text ?? '';
+      paint(run);
+    });
+    source.addEventListener('done', event => {
+      if (!alive) return;
+      run = JSON.parse(event.data);
+      streamBuffer = '';
+      paint(run);
+      source?.close();
+      source = null;
+      ctx.load().catch(() => {});
+    });
+    source.onerror = () => {
+      source?.close();
+      source = null;
+      if (alive && isActive(run.status)) fallbackPoll();
+    };
+  } else if (isActive(run.status)) {
+    fallbackPoll();
+  }
+  return () => {
+    alive = false;
+    source?.close();
+    source = null;
+  };
 }

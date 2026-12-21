@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS secrets (
+    id VARCHAR(120) PRIMARY KEY,
+    ciphertext VARCHAR(4096) NOT NULL,
+    hint VARCHAR(32) NOT NULL,
+    updated_at BIGINT NOT NULL
+);

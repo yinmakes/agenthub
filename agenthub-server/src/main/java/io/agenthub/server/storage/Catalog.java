@@ -25,7 +25,7 @@ public class Catalog {
         this.json = json;
     }
 
-    private <T> Optional<T> find(Kind<T> kind, String id) {
+    public <T> Optional<T> find(Kind<T> kind, String id) {
         return jdbc.query("SELECT payload FROM catalog WHERE kind = ? AND id = ?",
                 (rs, row) -> read(rs.getString(1), kind.type()), kind.name(), id).stream().findFirst();
     }

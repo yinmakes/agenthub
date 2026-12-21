@@ -91,6 +91,9 @@ public final class HttpTool {
         boolean typed = false;
         for (var header : spec.headers().entrySet()) {
             String value = HttpRequestSpec.render(header.getValue(), input, raw -> raw);
+            if (value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+                throw new IOException("请求头取值包含非法换行符");
+            }
             request.header(header.getKey(), value);
             typed |= header.getKey().equalsIgnoreCase("Content-Type");
         }
@@ -116,6 +119,9 @@ public final class HttpTool {
     static String pick(String json, String path) throws IOException {
         JsonNode node = JSON.readTree(json);
         String expression = path.strip().replaceAll("^\\$\\s*", "");
+        if (expression.isEmpty() && !path.strip().equals("$")) {
+            throw new IOException("取值路径无效：" + path);
+        }
         Matcher matcher = PICK_STEP.matcher(expression);
         int end = 0;
         while (matcher.find()) {
@@ -123,6 +129,7 @@ public final class HttpTool {
             end = matcher.end();
             node = matcher.group(1) != null ? node.get(matcher.group(1)) : node.get(Integer.parseInt(matcher.group(2)));
         }
+        if (end != expression.length()) throw new IOException("取值路径无效：" + path);
         if (node == null) throw new IOException("响应中没有 " + path);
         return node.isValueNode() ? node.asText() : node.toString();
     }

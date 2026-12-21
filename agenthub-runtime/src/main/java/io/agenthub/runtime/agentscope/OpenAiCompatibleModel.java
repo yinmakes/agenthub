@@ -9,6 +9,7 @@ import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
@@ -60,6 +61,7 @@ public final class OpenAiCompatibleModel implements Model {
         body.put("model", modelName);
         body.put("messages", openAiMessages(messages));
         if (tools != null && !tools.isEmpty()) body.put("tools", openAiTools(tools));
+        long startNanos = System.nanoTime();
         HttpResponse<String> response;
         try {
             var request = HttpRequest.newBuilder(endpoint).timeout(RunPolicy.RUN_TIMEOUT)
@@ -74,18 +76,19 @@ public final class OpenAiCompatibleModel implements Model {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("模型调用被中断", e);
         }
+        double elapsedSeconds = Math.max(0.0, (System.nanoTime() - startNanos) / 1_000_000_000.0);
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw new IllegalStateException("模型服务返回 " + response.statusCode()
                     + "：" + response.body().replaceAll("\\s+", " ").substring(0, Math.min(300, response.body().length())));
         }
         try {
-            return parse(json.readTree(response.body()));
+            return parse(json.readTree(response.body()), elapsedSeconds);
         } catch (IOException e) {
             throw new IllegalStateException("模型响应无法解析", e);
         }
     }
 
-    private ChatResponse parse(JsonNode root) {
+    private ChatResponse parse(JsonNode root, double elapsedSeconds) {
         JsonNode message = root.path("choices").path(0).path("message");
         List<ContentBlock> content = new ArrayList<>();
         JsonNode calls = message.path("tool_calls");
@@ -100,8 +103,25 @@ public final class OpenAiCompatibleModel implements Model {
         } else {
             content.add(TextBlock.builder().text(message.path("content").asText("")).build());
         }
-        return ChatResponse.builder().id(root.path("id").asText(UUID.randomUUID().toString()))
-                .content(content).finishReason(toolCalls ? "tool_calls" : "stop").build();
+        ChatResponse.Builder builder = ChatResponse.builder()
+                .id(root.path("id").asText(UUID.randomUUID().toString()))
+                .content(content)
+                .finishReason(toolCalls ? "tool_calls" : "stop");
+        ChatUsage usage = parseUsage(root.path("usage"), elapsedSeconds);
+        if (usage != null) builder.usage(usage);
+        return builder.build();
+    }
+
+    private static ChatUsage parseUsage(JsonNode usage, double elapsedSeconds) {
+        if (usage == null || !usage.isObject()) return null;
+        if (!usage.has("prompt_tokens") && !usage.has("completion_tokens") && !usage.has("total_tokens")) {
+            return null;
+        }
+        int inputTokens = usage.path("prompt_tokens").asInt(0);
+        int outputTokens = usage.path("completion_tokens").asInt(0);
+        int cachedTokens = usage.path("prompt_tokens_details").path("cached_tokens").asInt(0);
+        int reasoningTokens = usage.path("completion_tokens_details").path("reasoning_tokens").asInt(0);
+        return new ChatUsage(inputTokens, outputTokens, cachedTokens, 0, reasoningTokens, 0, elapsedSeconds);
     }
 
     private Map<String, Object> readArguments(String arguments) {

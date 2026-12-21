@@ -44,7 +44,9 @@ public class CapabilityService {
                 || BUILTIN_NAMES.contains(capability.id())) {
             throw new IllegalArgumentException("能力标识与运行时保留名称冲突");
         }
-        var normalized = normalize(capability);
+        String source = capability.source() == null || capability.source().isBlank() ? "external" : capability.source();
+        var normalized = normalize(new Capability(capability.id(), capability.description(), capability.kind(),
+                source, capability.operation(), capability.http(), capability.jdbc(), capability.mcp()));
         connections.validate(normalized);
         catalog.insert(CAPABILITIES, normalized.id(), normalized);
         return normalized;

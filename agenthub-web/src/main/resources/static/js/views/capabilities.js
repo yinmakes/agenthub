@@ -1,28 +1,34 @@
-/* 能力接入：连接配置、能力列表与登记抽屉。 */
+/* 能力接入：统一列表、行内测试连接与产品化登记/编辑抽屉。 */
 import { api } from '../api.js';
-import { h, icon, tag, kindTag, drawer, confirmDialog, field, select, input, textarea, empty, toast } from '../ui.js';
+import { h, icon, kindTag, drawer, confirmDialog, field, select, input, textarea, empty, alert, toast } from '../ui.js';
 
 const KINDS = {
   HTTP: {
-    label: 'HTTP 接口', glyph: 'globe',
-    desc: '按请求模板调用业务接口，响应按路径取值后交给智能体。',
-    env: ['AGENTHUB_HTTP_ORIGIN', 'AGENTHUB_HTTP_TOKEN'],
-    operation: '请求路径', placeholder: '/api/orders/{{orderId}}',
+    label: 'HTTP 接口',
+    subtitle: '调用 REST / 业务接口',
+    glyph: 'globe',
+    idPlaceholder: 'order_status',
+    descPlaceholder: '按订单号查询状态与明细',
+    operationPlaceholder: '/api/orders/{{orderId}}',
   },
   JDBC: {
-    label: '数据库', glyph: 'database',
-    desc: '只读数据源。技能包中的查询定义会绑定到这个数据源执行，也可以在能力里直接写自定义 SQL。',
-    env: ['AGENTHUB_QUERY_JDBC_URL', 'AGENTHUB_QUERY_JDBC_USER', 'AGENTHUB_QUERY_JDBC_PASSWORD'],
-    operation: '数据源',
+    label: '数据库',
+    subtitle: '只读 JDBC 数据源',
+    glyph: 'database',
+    idPlaceholder: 'dms_readonly',
+    descPlaceholder: '生产报表只读数据库',
+    operationPlaceholder: '',
   },
   MCP: {
-    label: 'MCP 服务', glyph: 'link',
-    desc: '按官方规范（Streamable HTTP）接入 MCP 服务，把其中的工具登记给智能体调用。',
-    env: ['AGENTHUB_MCP_ENDPOINT', 'AGENTHUB_MCP_TOKEN'],
-    operation: 'MCP 工具名', placeholder: 'search_documents',
+    label: 'MCP 服务',
+    subtitle: 'Streamable HTTP 工具',
+    glyph: 'link',
+    idPlaceholder: 'docs_search',
+    descPlaceholder: '检索企业知识库文档',
+    operationPlaceholder: 'search_documents',
   },
 };
-const AUTH = [['none', '无'], ['bearer', 'Bearer Token'], ['apikey', 'API Key（X-API-Key 请求头）']];
+const AUTH = [['none', '无'], ['bearer', 'Bearer Token'], ['apikey', 'API Key（X-API-Key）']];
 const METHODS = [['GET', 'GET'], ['POST', 'POST'], ['PUT', 'PUT']];
 const PARAM = /(?<![:\w]):([a-z][a-z0-9_]*)/g;
 
@@ -64,117 +70,219 @@ function connectionOf(capability) {
   return detail?.endpoint ? hostOf(detail.endpoint) : '部署默认服务';
 }
 
+function suggestIdFromTool(tool) {
+  return String(tool ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^[^a-z]+/, '')
+    .replace(/_+$/, '')
+    .slice(0, 32);
+}
+
+function setCheckBanner(banner, tone, message) {
+  if (!message) {
+    banner.hidden = true;
+    banner.replaceChildren();
+    return;
+  }
+  const glyph = tone === 'ok' ? 'check' : (tone === 'info' ? 'loading' : 'alert');
+  banner.hidden = false;
+  banner.dataset.tone = tone;
+  banner.replaceChildren(icon(glyph, 14), h('span', {}, message));
+}
+
 function openRegister(ctx, existing) {
   const editing = !!existing;
-  const kind = select('kind', Object.entries(KINDS).map(([key, value]) => [key, value.label]), 'HTTP');
-  const source = select('source', [['demo', '内置演示'], ['external', '外部连接']], 'demo');
-  const id = input('id', { placeholder: 'get_report', maxlength: 32, pattern: '[a-z][a-z0-9_]{0,31}', title: '小写字母开头，字母、数字或下划线' });
-  const description = input('description', { placeholder: '读取报表预览结构', maxlength: 300 });
-  const operation = input('operation', { placeholder: '/api/demo/report', maxlength: 2000 });
-  const operationLabel = h('span', {}, KINDS.HTTP.operation);
-  const operationHint = h('div', { class: 'field-hint' });
+  const sourceValue = existing?.source ?? 'external';
+  const isDemo = sourceValue === 'demo';
+  const external = !isDemo;
+  let selectedKind = existing?.kind ?? 'HTTP';
 
-  const baseUrl = input('baseUrl', { placeholder: 'https://report.example.com', maxlength: 500 });
+  /* ---------- 协议选择卡片 / 编辑锁定条 ---------- */
+  const kindButtons = Object.entries(KINDS).map(([key, meta]) => h('button', {
+    class: 'kind-card', type: 'button', dataset: { kind: key }, 'aria-pressed': key === selectedKind ? 'true' : 'false',
+    onclick: () => {
+      if (editing) return;
+      selectedKind = key;
+      for (const btn of kindButtons) btn.setAttribute('aria-pressed', btn.dataset.kind === key ? 'true' : 'false');
+      sync();
+    },
+  },
+  h('span', { class: 'kind-card-icon' }, icon(meta.glyph, 17)),
+  h('span', { class: 'kind-card-body' },
+    h('span', { class: 'kind-card-title' }, meta.label),
+    h('span', { class: 'kind-card-sub' }, meta.subtitle))));
+
+  const kindSelector = editing
+    ? h('div', { class: 'kind-locked' },
+      kindTag(selectedKind),
+      h('span', {}, isDemo ? '历史演示记录（类型、标识与来源已锁定）' : '类型与能力标识登记后不可修改'))
+    : h('div', { class: 'kind-cards', role: 'group', 'aria-label': '选择能力类型' }, kindButtons);
+
+  /* ---------- 基本信息 ---------- */
+  const id = input('id', { placeholder: KINDS[selectedKind].idPlaceholder, maxlength: 32, pattern: '[a-z][a-z0-9_]{0,31}', title: '小写字母开头，字母、数字或下划线' });
+  const description = input('description', { placeholder: KINDS[selectedKind].descPlaceholder, maxlength: 300 });
+  const basicSection = h('div', { class: 'form-section' },
+    h('h3', { class: 'section-title' }, '基本信息'),
+    grid(
+      field('能力标识', id, { hint: editing ? '作为工具名的一部分，不可修改。' : '小写字母开头，支持字母、数字和下划线。' }),
+      field('用途描述', description, { hint: '简述该能力做什么，方便智能体理解并调用。' })),
+    isDemo && alert('info', '当前能力为历史内置演示记录，仅支持修改用途描述' + (selectedKind === 'JDBC' ? '和自定义 SQL。' : '。')));
+
+  /* ---------- HTTP ---------- */
   const method = select('method', METHODS, 'GET');
+  const baseUrl = input('baseUrl', { placeholder: 'https://api.example.com', maxlength: 500, required: false });
+  const httpPath = input('httpPath', { placeholder: KINDS.HTTP.operationPlaceholder, maxlength: 2000 });
   const auth = select('auth', AUTH, 'none');
-  const httpToken = input('credentialRef', { placeholder: 'REPORT_API_TOKEN', maxlength: 64, required: false });
+  const httpToken = input('httpCredentialRef', { placeholder: 'REPORT_API_TOKEN', maxlength: 64, required: false });
+  const httpTokenField = field('凭据引用名', httpToken, { hint: '填写部署环境变量名，实际密钥不经过页面。' });
   const headers = h('div', { class: 'kv-rows' });
-  const body = textarea('bodyTemplate', '', { rows: 4, maxlength: 16000, required: false, placeholder: '{"reportId": "{{reportId}}"}' });
-  const pick = input('pick', { placeholder: '$.data', maxlength: 300, required: false });
-  const httpStatus = h('div', { class: 'field-hint' });
-  const httpCheck = h('button', { class: 'btn secondary', type: 'button' }, icon('check'), '测试连接');
+  const body = textarea('bodyTemplate', '', { rows: 4, maxlength: 16000, required: false, placeholder: '{"orderId": "{{orderId}}"}' });
+  const bodyField = field('请求体模板', body, { optional: 'JSON', hint: '支持 {{参数名}} 占位符，自动做 JSON 字符串转义。' });
+  const pick = input('pick', { placeholder: '$.data.items[0]', maxlength: 300, required: false });
+  const httpBanner = h('div', { class: 'check-banner', hidden: true });
+  const httpCheck = h('button', { class: 'btn sm secondary', type: 'button' }, icon('check', 14), '测试连接');
+  const httpAdvanced = h('details', { class: 'form-collapse' },
+    h('summary', {}, '高级选项（自定义请求头、响应取值路径）'),
+    h('div', { class: 'form-collapse-body' },
+      field('请求头', headers, { optional: '非敏感项' }),
+      h('div', {}, h('button', { class: 'btn sm secondary', type: 'button', onclick: () => headerRow(headers) }, icon('plus', 13), '添加请求头')),
+      field('响应取值路径', pick, { optional: '留空返回完整响应', hint: 'JSONPath，例如 $.data.items[0]。' })));
+
   const httpSection = h('div', { class: 'form-section', hidden: true },
     h('h3', { class: 'section-title' }, 'HTTP 连接'),
-    field('服务地址', baseUrl, { hint: '留空则使用部署默认来源。地址中不能带凭据或查询参数。' }),
-    grid(field('请求方法', method), field('鉴权方式', auth)),
-    field('凭据引用名', httpToken, { hint: '部署配置中的环境变量名，例如 REPORT_API_TOKEN；实际值不在这里填写。' }),
-    field('请求头', headers, { optional: '非敏感项' }),
-    h('div', {}, h('button', { class: 'btn sm secondary', type: 'button', onclick: () => headerRow(headers) }, icon('plus'), '添加请求头')),
-    field('请求体模板', body, { optional: 'POST / PUT 时使用' }),
-    field('响应取值路径', pick, { optional: '留空返回整个响应', hint: 'JSONPath，例如 $.data.items[0]。' }),
-    h('div', { class: 'check-row' }, httpCheck, httpStatus));
+    h('div', { class: 'field' },
+      h('div', { class: 'http-bar' },
+        field('方法', method),
+        field('服务地址', baseUrl),
+        field('请求路径', httpPath)),
+      h('div', { class: 'field-hint' }, '路径支持 {{参数名}} 作为工具参数；服务地址留空则使用部署默认 AGENTHUB_HTTP_ORIGIN / AGENTHUB_HTTP_TOKEN。')),
+    grid(field('鉴权方式', auth), httpTokenField),
+    bodyField,
+    httpAdvanced,
+    h('div', { class: 'check-row' }, httpCheck),
+    httpBanner);
 
-  const url = input('url', { placeholder: 'jdbc:postgresql://127.0.0.1:5432/dms', maxlength: 1000 });
-  const username = input('username', { placeholder: 'report_reader', maxlength: 200 });
-  const password = input('credentialRef', { placeholder: 'DMS_DB_PASSWORD', maxlength: 64, required: false });
-  const jdbcStatus = h('div', { class: 'field-hint' });
-  const jdbcCheck = h('button', { class: 'btn secondary', type: 'button' }, icon('check'), '测试连接');
-  const jdbcSection = h('div', { class: 'form-section', hidden: true },
-    h('h3', { class: 'section-title' }, '数据库连接'),
-    field('JDBC URL', url, { hint: '只读数据源的地址，不能内嵌密码。' }),
-    grid(field('用户名', username, { hint: '建议使用只读账号。' }), field('密码引用名', password, { hint: '部署配置中的环境变量名；密码本身不在这里填写。' })),
-    h('div', { class: 'check-row' }, jdbcCheck, jdbcStatus));
+  /* ---------- 数据库 (JDBC) ---------- */
+  const url = input('url', { placeholder: 'jdbc:postgresql://127.0.0.1:5432/dms', maxlength: 1000, required: false });
+  const username = input('username', { placeholder: 'readonly_user', maxlength: 200, required: false });
+  const password = input('jdbcCredentialRef', { placeholder: 'DMS_DB_PASSWORD', maxlength: 64, required: false });
+  const jdbcBanner = h('div', { class: 'check-banner', hidden: true });
+  const jdbcCheck = h('button', { class: 'btn sm secondary', type: 'button' }, icon('check', 14), '测试连接');
+  const jdbcConnFields = h('div', { class: 'form', style: { gap: '14px' } },
+    field('JDBC URL', url, { hint: '留空使用部署默认 AGENTHUB_QUERY_JDBC_URL / USER / PASSWORD；地址中不能内嵌密码。' }),
+    grid(
+      field('用户名', username, { hint: '建议使用只读账号。' }),
+      field('密码引用名', password, { hint: '填写部署环境变量名，密码本身不在这里填写。' })),
+    h('div', { class: 'check-row' }, jdbcCheck),
+    jdbcBanner);
 
   const sql = textarea('sql', '', { rows: 6, maxlength: 16384, required: false, placeholder: 'SELECT dept, SUM(amount) AS total\nFROM fact_expense WHERE period BETWEEN :start AND :end\nGROUP BY dept' });
-  const sqlHint = h('div', { class: 'field-hint' });
+  const sqlHint = h('div', { class: 'field-hint' }, '用 :参数名 绑定变量；只允许单条 SELECT / WITH，不能带分号。');
   const paramTypes = h('div', { class: 'param-types', hidden: true });
-  const sqlSection = h('div', { class: 'form-section', hidden: true },
-    h('h3', { class: 'section-title' }, '自定义 SQL'),
-    field('SQL 语句', sql, { optional: '可选', hint: sqlHint }),
-    paramTypes);
+  const sqlCollapse = h('details', { class: 'form-collapse' },
+    h('summary', {}, '自定义 SQL 工具（可选）'),
+    h('div', { class: 'form-collapse-body' },
+      field('SQL 语句', sql, { optional: '可选', hint: sqlHint }),
+      paramTypes));
 
-  const endpoint = input('endpoint', { placeholder: 'https://mcp.example.com/mcp', maxlength: 500 });
-  const mcpToken = input('credentialRef', { placeholder: 'MCP_TOKEN', maxlength: 64, required: false });
-  const discover = h('button', { class: 'btn secondary', type: 'button' }, icon('search'), '发现 MCP 工具');
+  const jdbcSection = h('div', { class: 'form-section', hidden: true },
+    h('h3', { class: 'section-title' }, '数据库连接'),
+    external && jdbcConnFields,
+    sqlCollapse);
+
+  /* ---------- MCP ---------- */
+  const endpoint = input('endpoint', { placeholder: 'https://mcp.example.com/mcp', maxlength: 500, required: false });
+  const mcpToken = input('mcpCredentialRef', { placeholder: 'MCP_TOKEN', maxlength: 64, required: false });
+  const mcpOperation = input('mcpOperation', { placeholder: KINDS.MCP.operationPlaceholder, maxlength: 2000 });
+  const discover = h('button', { class: 'btn sm secondary', type: 'button' }, icon('search', 14), '发现 MCP 工具');
   const discovered = h('div', { class: 'discovered' });
+  const mcpBanner = h('div', { class: 'check-banner', hidden: true });
   const mcpSection = h('div', { class: 'form-section', hidden: true },
     h('h3', { class: 'section-title' }, 'MCP 服务'),
-    field('服务地址', endpoint, { hint: '留空则使用部署默认服务。' }),
-    field('令牌引用名', mcpToken, { hint: '部署配置中的环境变量名；实际值不在这里填写。' }));
+    grid(
+      field('服务地址', endpoint, { hint: '留空使用部署默认 AGENTHUB_MCP_ENDPOINT。' }),
+      field('令牌引用名', mcpToken, { optional: '可选', hint: '填写部署环境变量名。' })),
+    h('div', { class: 'check-row' }, discover, h('span', { class: 'field-hint' }, '连接服务并列出可登记的工具')),
+    discovered,
+    mcpBanner,
+    field('MCP 工具名', mcpOperation, { hint: '可点击上方发现结果自动填入，也会作为运行时工具名的一部分。' }));
 
-  const kindSelect = kind.querySelector('select');
-  const sourceSelect = source.querySelector('select');
   const authSelect = auth.querySelector('select');
   const methodSelect = method.querySelector('select');
 
+  function syncHttpFields() {
+    const needsAuth = authSelect.value !== 'none';
+    httpTokenField.hidden = !needsAuth;
+    httpToken.disabled = !needsAuth || httpSection.hidden;
+    httpToken.required = needsAuth && !httpSection.hidden;
+    const isGet = methodSelect.value === 'GET';
+    bodyField.hidden = isGet;
+    body.disabled = isGet || httpSection.hidden;
+  }
+
+  function highlightSelectedTool() {
+    const chosen = mcpOperation.value.trim();
+    discovered.querySelectorAll('.tool-pill').forEach(pill => {
+      pill.setAttribute('aria-pressed', pill.dataset.tool === chosen ? 'true' : 'false');
+    });
+  }
+
   const current = () => {
-    const external = sourceSelect.value === 'external';
-    const capability = { id: id.value.trim(), description: description.value.trim(), kind: kindSelect.value,
-      source: sourceSelect.value, operation: operation.value.trim() };
-    if (kindSelect.value === 'HTTP' && external && baseUrl.value.trim()) {
-      capability.http = { method: methodSelect.value, baseUrl: baseUrl.value.trim(), auth: authSelect.value,
-        credentialRef: authSelect.value === 'none' ? null : httpToken.value.trim(), headers: collectHeaders(headers),
-        bodyTemplate: body.value.trim() || null, pick: pick.value.trim() || null };
+    const operation = selectedKind === 'JDBC'
+      ? (existing?.operation === 'production-by-station' ? existing.operation : 'datasource')
+      : selectedKind === 'MCP' ? mcpOperation.value.trim() : httpPath.value.trim();
+    const capability = {
+      id: id.value.trim(),
+      description: description.value.trim(),
+      kind: selectedKind,
+      source: sourceValue,
+      operation,
+    };
+    if (selectedKind === 'HTTP' && external && baseUrl.value.trim()) {
+      capability.http = {
+        method: methodSelect.value,
+        baseUrl: baseUrl.value.trim(),
+        auth: authSelect.value,
+        credentialRef: authSelect.value === 'none' ? null : httpToken.value.trim(),
+        headers: collectHeaders(headers),
+        bodyTemplate: methodSelect.value === 'GET' ? null : (body.value.trim() || null),
+        pick: pick.value.trim() || null,
+      };
     }
-    if (kindSelect.value === 'JDBC' && (external || sql.value.trim())) {
+    if (selectedKind === 'JDBC' && (external || sql.value.trim())) {
       const types = {};
       paramTypes.querySelectorAll('select').forEach(control => { if (control.value !== 'text') types[control.dataset.param] = control.value; });
-      capability.jdbc = { url: external ? url.value.trim() : null, username: external ? username.value.trim() : null,
-        credentialRef: external ? password.value.trim() : null, sql: sql.value.trim() || null, paramTypes: types };
+      capability.jdbc = {
+        url: external ? url.value.trim() : null,
+        username: external ? username.value.trim() : null,
+        credentialRef: external ? password.value.trim() : null,
+        sql: sql.value.trim() || null,
+        paramTypes: types,
+      };
     }
-    if (kindSelect.value === 'MCP' && endpoint.value.trim()) capability.mcp = { endpoint: endpoint.value.trim(), credentialRef: mcpToken.value.trim() || null };
+    if (selectedKind === 'MCP' && endpoint.value.trim()) {
+      capability.mcp = { endpoint: endpoint.value.trim(), credentialRef: mcpToken.value.trim() || null };
+    }
     return capability;
   };
 
   function sync() {
-    const key = kindSelect.value;
-    const meta = KINDS[key];
-    const external = sourceSelect.value === 'external';
-    // 编辑时类型和来源是能力的身份，不允许改；MCP 只支持外部连接。
-    kindSelect.disabled = editing;
-    sourceSelect.disabled = editing || key === 'MCP';
-    if (key === 'MCP') sourceSelect.value = 'external';
-    operationLabel.textContent = meta.operation;
-    if (key === 'JDBC') { operation.value = 'datasource'; operation.readOnly = true; }
-    else { operation.readOnly = false; if (operation.value === 'datasource') operation.value = ''; }
-    operation.placeholder = key === 'JDBC' ? '' : (external ? (meta.placeholder ?? '') : '/api/demo/report');
-    operationHint.className = 'field-hint';
-    operationHint.textContent = key === 'JDBC' ? '登记为一个可查询的数据源；技能包里的查询会绑定到它执行。'
-      : key === 'MCP' ? '点击「发现 MCP 工具」后从结果中选择。'
-      : external ? '路径可带查询串；{{参数名}} 会成为工具参数，由智能体调用时传入。'
-      : '使用内置演示数据，仅用于本机调试。';
-    show(httpSection, key === 'HTTP' && external);
-    show(jdbcSection, key === 'JDBC' && external);
-    show(sqlSection, key === 'JDBC');
-    show(mcpSection, key === 'MCP');
-    show(mcpDiscover, key === 'MCP');
-    discovered.replaceChildren();
-    httpToken.required = authSelect.value !== 'none';
+    const meta = KINDS[selectedKind];
+    if (!editing) {
+      id.placeholder = meta.idPlaceholder;
+      description.placeholder = meta.descPlaceholder;
+    }
+    show(httpSection, selectedKind === 'HTTP' && external);
+    show(jdbcSection, selectedKind === 'JDBC');
+    show(mcpSection, selectedKind === 'MCP');
+    syncHttpFields();
+    if (selectedKind === 'MCP') highlightSelectedTool();
   }
 
-  kindSelect.addEventListener('change', sync);
-  sourceSelect.addEventListener('change', sync);
-  authSelect.addEventListener('change', () => { httpToken.required = authSelect.value !== 'none'; });
+  authSelect.addEventListener('change', syncHttpFields);
+  methodSelect.addEventListener('change', syncHttpFields);
+  mcpOperation.addEventListener('input', highlightSelectedTool);
   sql.addEventListener('input', () => {
     const names = [...new Set([...sql.value.replace(/--[^\n]*/g, '').replace(/::\w+/g, '').matchAll(PARAM)].map(match => match[1]))];
     sqlHint.textContent = '用 :参数名 绑定变量；只允许单条 SELECT / WITH，不能带分号。' + (names.length ? ' 每个参数选择传给数据库的类型，默认文本。' : '');
@@ -187,49 +295,51 @@ function openRegister(ctx, existing) {
     }));
   });
 
-  const runCheck = async (button, status) => {
+  const runCheck = async (button, banner) => {
     button.disabled = true;
-    status.className = 'field-hint';
-    status.textContent = '正在测试…';
+    setCheckBanner(banner, 'info', '正在测试连接…');
     try {
       const result = await api('/capabilities/check', { method: 'POST', body: current() });
-      status.className = result.warning ? 'field-hint warn' : 'field-hint';
-      status.textContent = result.message;
+      setCheckBanner(banner, result.warning ? 'warn' : 'ok', result.message);
     } catch (failure) {
-      status.className = 'field-hint warn';
-      status.textContent = failure.message;
+      setCheckBanner(banner, 'err', failure.message);
     } finally { button.disabled = false; }
   };
-  httpCheck.addEventListener('click', () => runCheck(httpCheck, httpStatus));
-  jdbcCheck.addEventListener('click', () => runCheck(jdbcCheck, jdbcStatus));
+  httpCheck.addEventListener('click', () => runCheck(httpCheck, httpBanner));
+  jdbcCheck.addEventListener('click', () => runCheck(jdbcCheck, jdbcBanner));
   discover.addEventListener('click', async () => {
     discover.disabled = true;
+    setCheckBanner(mcpBanner, 'info', '正在发现 MCP 工具…');
+    discovered.replaceChildren();
     const query = new URLSearchParams({ endpoint: endpoint.value.trim(), credentialRef: mcpToken.value.trim() });
     try {
       const tools = await api('/capabilities/mcp-tools?' + query);
-      discovered.replaceChildren(...(tools.length ? tools.map(tool => h('button', {
-        class: 'btn sm secondary', type: 'button', onclick: () => { operation.value = tool; },
-      }, tool)) : [h('span', { class: 'muted' }, '此 MCP 服务没有返回工具')]));
+      if (!tools.length) {
+        setCheckBanner(mcpBanner, 'warn', '此 MCP 服务没有返回可用工具。');
+        return;
+      }
+      setCheckBanner(mcpBanner, 'ok', `已发现 ${tools.length} 个工具，请点选要登记的工具。`);
+      discovered.replaceChildren(...tools.map(tool => h('button', {
+        class: 'tool-pill', type: 'button', dataset: { tool }, 'aria-pressed': tool === mcpOperation.value.trim() ? 'true' : 'false',
+        onclick: () => {
+          mcpOperation.value = tool;
+          if (!editing && !id.value.trim()) id.value = suggestIdFromTool(tool);
+          if (!editing && !description.value.trim()) description.placeholder = `调用 MCP 工具 ${tool}`;
+          highlightSelectedTool();
+        },
+      }, tool)));
     } catch (failure) {
-      discovered.replaceChildren(h('span', { class: 'field-hint warn' }, failure.message));
+      setCheckBanner(mcpBanner, 'err', failure.message);
     } finally { discover.disabled = false; }
   });
 
-  const mcpDiscover = h('div', { class: 'form-section', hidden: true },
-    h('h3', { class: 'section-title' }, '工具发现'),
-    h('div', { class: 'check-row' }, discover, h('span', { class: 'field-hint' }, '从服务返回的工具列表中选择要登记的工具')),
-    discovered);
-
-  /* 编辑时把已有记录填进表单；标识、类型和来源保持原值并锁定。 */
   function fill(capability) {
-    kindSelect.value = capability.kind;
-    sourceSelect.value = capability.source;
     id.value = capability.id;
     id.readOnly = true;
     description.value = capability.description ?? '';
-    operation.value = capability.operation ?? '';
     const detail = capability[capability.kind.toLowerCase()] ?? {};
     if (capability.kind === 'HTTP') {
+      httpPath.value = capability.operation ?? '';
       methodSelect.value = detail.method ?? 'GET';
       authSelect.value = detail.auth ?? 'none';
       baseUrl.value = detail.baseUrl ?? '';
@@ -239,12 +349,15 @@ function openRegister(ctx, existing) {
       const entries = Object.entries(detail.headers ?? {});
       entries.forEach(([name, value]) => headerRow(headers, name, value));
       if (!entries.length) headerRow(headers);
+      if (entries.length || detail.pick) httpAdvanced.open = true;
     } else if (capability.kind === 'JDBC') {
       url.value = detail.url ?? '';
       username.value = detail.username ?? '';
       password.value = detail.credentialRef ?? '';
       sql.value = detail.sql ?? '';
+      if (detail.sql && detail.sql.trim()) sqlCollapse.open = true;
     } else if (capability.kind === 'MCP') {
+      mcpOperation.value = capability.operation ?? '';
       endpoint.value = detail.endpoint ?? '';
       mcpToken.value = detail.credentialRef ?? '';
     }
@@ -253,18 +366,16 @@ function openRegister(ctx, existing) {
   drawer({
     title: editing ? '编辑能力' : '登记能力',
     description: editing
-      ? '标识、类型和来源不可修改。保存后重新校验连接，已绑定它的智能体在下次运行时使用新配置。'
-      : '能力描述一个可供智能体调用的连接。连接凭据保存在部署配置中，不会写入能力记录。',
-    submitText: editing ? '保存' : '登记',
+      ? '标识和类型不可修改。保存后重新校验连接，已绑定它的智能体在下次运行时使用新配置。'
+      : '选择协议类型并填写连接信息。凭据仅保存在部署配置中，不会写入能力记录。',
+    submitText: editing ? '保存修改' : '登记能力',
     size: 'wide',
     content: h('div', { class: 'form-stack' },
-      h('div', { class: 'form-section' },
-        h('h3', { class: 'section-title' }, '基本信息'),
-        grid(field('类型', kind), field('来源', source)),
-        field('能力标识', id, { hint: editing ? '标识是工具名的一部分，登记后不能修改。' : '小写字母开头，只能包含字母、数字和下划线。' }),
-        field('用途', description),
-        field(operationLabel, operation, { hint: operationHint })),
-      httpSection, jdbcSection, sqlSection, mcpSection, mcpDiscover),
+      kindSelector,
+      basicSection,
+      httpSection,
+      jdbcSection,
+      mcpSection),
     onSubmit: async () => {
       const payload = current();
       if (editing) await api('/capabilities/' + encodeURIComponent(existing.id), { method: 'PUT', body: payload });
@@ -274,10 +385,10 @@ function openRegister(ctx, existing) {
       toast(editing ? '能力已更新' : '能力已登记');
     },
   });
+
   if (existing) fill(existing); else headerRow(headers);
   sync();
   sql.dispatchEvent(new Event('input'));
-  // 参数类型下拉由 SQL 重新生成，再把已保存的类型填回去。
   const savedTypes = existing?.jdbc?.paramTypes ?? {};
   paramTypes.querySelectorAll('select').forEach(control => {
     if (savedTypes[control.dataset.param]) control.value = savedTypes[control.dataset.param];
@@ -301,42 +412,140 @@ async function remove(ctx, capability) {
 }
 
 export function Capabilities(el, ctx) {
-  ctx.setActions(h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力'));
-  const data = ctx.data;
+  const canAdmin = ctx.can('admin');
+  const canBuild = ctx.can('build');
+  if (canAdmin) {
+    ctx.setActions(h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力'));
+  }
 
-  const tiles = h('div', { class: 'tiles' }, Object.entries(KINDS).map(([kind, meta]) => {
-    const configured = !!data.externalSources[kind.toLowerCase()];
-    return h('div', { class: 'card tile' },
-      h('div', { class: 'tile-top' },
-        h('div', { class: 'tile-title' }, icon(meta.glyph), meta.label),
-        h('span', { class: 'tile-status', 'data-tone': configured ? 'ok' : 'warn' },
-          h('span', { class: 'dot', 'data-tone': configured ? 'ok' : 'warn' }), configured ? '部署默认连接已配置' : '未配置部署默认连接')),
-      h('div', { class: 'tile-desc' }, meta.desc, ' 登记时留空连接信息则使用部署默认项：',
-        ...meta.env.flatMap((code, index) => (index ? ['、'] : []).concat(h('code', {}, code)))));
-  }));
+  const state = { query: '', kind: 'ALL' };
+  const checkState = new Map();
+  const testingIds = new Set();
+
+  const search = h('input', {
+    class: 'input', type: 'search', placeholder: '搜索能力标识、连接或用途', 'aria-label': '搜索能力',
+    oninput: () => { state.query = search.value; paint(); },
+  });
+  const counts = {};
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': '按类型筛选' },
+    [['ALL', '全部'], ['JDBC', '数据库'], ['HTTP', 'HTTP'], ['MCP', 'MCP']].map(([key, label]) => {
+      counts[key] = h('span', { class: 'count' });
+      const chip = h('button', {
+        class: 'chip', type: 'button', 'aria-pressed': key === state.kind,
+        onclick: () => {
+          state.kind = key;
+          for (const other of chips.children) other.setAttribute('aria-pressed', other === chip ? 'true' : 'false');
+          paint();
+        },
+      }, label, counts[key]);
+      return chip;
+    }));
 
   const cardBody = h('div', { class: 'card-body flush' });
   el.append(
-    h('section', {}, h('h2', { class: 'section-title' }, '连接配置'), tiles),
-    h('section', {}, h('h2', { class: 'section-title' }, '已登记能力 ', h('span', { class: 'badge', 'data-tone': 'neutral' }, String(data.capabilities.length))),
-      h('div', { class: 'card' }, cardBody)));
+    h('div', { class: 'toolbar' },
+      h('div', { class: 'toolbar-group' },
+        h('div', { class: 'search' }, icon('search'), search),
+        chips)),
+    h('section', { class: 'card' }, cardBody));
 
-  if (!data.capabilities.length) {
-    cardBody.append(empty('plug', '还没有登记能力', '能力可以是 HTTP 接口、只读数据库或 MCP 服务中的工具。',
-      h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力')));
-    return;
+  function agentsUsing(capabilityId) {
+    return (ctx.data.agents ?? []).filter(agent => (agent.capabilityIds ?? []).includes(capabilityId));
   }
-  const rows = data.capabilities.map(capability => h('tr', {},
-    h('td', {}, h('span', { class: 'cell-main mono' }, capability.id)),
-    h('td', {}, kindTag(capability.kind)),
-    h('td', {}, tag(capability.source === 'demo' ? '内置演示' : '外部连接', capability.source === 'demo' ? 'neutral' : 'accent')),
-    h('td', {}, h('span', { class: 'truncate mono', title: connectionOf(capability) }, connectionOf(capability))),
-    h('td', {}, h('span', { class: 'truncate', title: capability.description }, capability.description || '—')),
-    h('td', { class: 'cell-actions' },
-      h('button', { class: 'btn sm secondary', onclick: () => openRegister(ctx, capability) }, '编辑'),
-      h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, capability) }, '删除'))));
-  const table = h('table', { class: 'table' },
-    h('thead', {}, h('tr', {}, h('th', {}, '能力标识'), h('th', {}, '类型'), h('th', {}, '来源'), h('th', {}, '连接'), h('th', {}, '用途'), h('th', { class: 'cell-actions' }, '操作'))),
-    h('tbody', {}, rows));
-  cardBody.append(h('div', { class: 'table-wrap' }, table));
+
+  async function testOne(capability) {
+    if (testingIds.has(capability.id)) return;
+    testingIds.add(capability.id);
+    paint();
+    try {
+      const result = await api('/capabilities/check', { method: 'POST', body: capability });
+      checkState.set(capability.id, {
+        tone: result.warning ? 'warn' : 'ok',
+        label: result.warning ? '告警' : '可用',
+        message: result.message,
+      });
+      toast(`${capability.id}：${result.message}`);
+    } catch (failure) {
+      checkState.set(capability.id, { tone: 'err', label: '失败', message: failure.message });
+      toast(`${capability.id}：${failure.message}`, 'error');
+    } finally {
+      testingIds.delete(capability.id);
+      paint();
+    }
+  }
+
+  function paint() {
+    const all = ctx.data.capabilities ?? [];
+    counts.ALL.textContent = all.length;
+    counts.JDBC.textContent = all.filter(c => c.kind === 'JDBC').length;
+    counts.HTTP.textContent = all.filter(c => c.kind === 'HTTP').length;
+    counts.MCP.textContent = all.filter(c => c.kind === 'MCP').length;
+
+    if (!all.length) {
+      cardBody.replaceChildren(empty('plug', '还没有登记能力', '能力可以是 HTTP 接口、只读数据库或 MCP 服务中的工具。',
+        canAdmin ? h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力') : null));
+      return;
+    }
+
+    const q = state.query.trim().toLowerCase();
+    const list = all.filter(capability => {
+      if (state.kind !== 'ALL' && capability.kind !== state.kind) return false;
+      if (!q) return true;
+      const conn = connectionOf(capability).toLowerCase();
+      return capability.id.toLowerCase().includes(q)
+        || (capability.description ?? '').toLowerCase().includes(q)
+        || conn.includes(q);
+    });
+
+    if (!list.length) {
+      cardBody.replaceChildren(empty('search', '没有匹配的能力', '调整搜索关键词或筛选条件。'));
+      return;
+    }
+
+    const rows = list.map(capability => {
+      const conn = connectionOf(capability);
+      const checked = checkState.get(capability.id);
+      const refs = agentsUsing(capability.id);
+      const testing = testingIds.has(capability.id);
+      const actionNodes = [];
+      if (canBuild) {
+        actionNodes.push(h('button', {
+          class: 'btn sm secondary', type: 'button', disabled: testing,
+          onclick: () => testOne(capability),
+        }, testing ? '测试中…' : '测试'));
+      }
+      if (canAdmin) {
+        actionNodes.push(h('button', { class: 'btn sm secondary', onclick: () => openRegister(ctx, capability) }, '编辑'));
+        actionNodes.push(h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, capability) }, '删除'));
+      }
+      if (!actionNodes.length) actionNodes.push(h('span', { class: 'muted' }, '只读'));
+
+      return h('tr', {},
+        h('td', {}, h('span', { class: 'cell-main mono' }, capability.id)),
+        h('td', {}, kindTag(capability.kind)),
+        h('td', {}, h('div', { class: 'conn-cell' },
+          h('span', { class: 'truncate mono', title: conn }, conn),
+          checked && h('span', { class: 'badge', 'data-tone': checked.tone, title: checked.message }, checked.label))),
+        h('td', {}, h('span', { class: 'truncate', title: capability.description }, capability.description || '—')),
+        h('td', {}, refs.length
+          ? h('div', { class: 'ref-links' }, refs.map(agent => h('a', {
+            class: 'ref-link', href: '#/agents/' + encodeURIComponent(agent.id), title: agent.name,
+          }, agent.name)))
+          : h('span', { class: 'muted' }, '—')),
+        h('td', { class: 'cell-actions' }, actionNodes));
+    });
+
+    const table = h('table', { class: 'table' },
+      h('thead', {}, h('tr', {},
+        h('th', {}, '能力标识'),
+        h('th', {}, '类型'),
+        h('th', {}, '连接'),
+        h('th', {}, '用途'),
+        h('th', {}, '引用智能体'),
+        h('th', { class: 'cell-actions' }, '操作'))),
+      h('tbody', {}, rows));
+    cardBody.replaceChildren(h('div', { class: 'table-wrap' }, table));
+  }
+
+  paint();
 }

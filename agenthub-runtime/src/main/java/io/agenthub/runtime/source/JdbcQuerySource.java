@@ -15,6 +15,7 @@ import java.util.Set;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 /**
@@ -30,25 +31,48 @@ public final class JdbcQuerySource implements QuerySource {
     private final NamedParameterJdbcTemplate jdbc;
     private volatile String description;
 
-    private JdbcQuerySource(DataSource dataSource) {
-        this.dataSource = dataSource;
-        var template = new JdbcTemplate(dataSource);
+    private JdbcQuerySource(DataSource dataSource, boolean readOnly) {
+        this.dataSource = readOnly ? readOnlyDataSource(dataSource) : dataSource;
+        var template = new JdbcTemplate(this.dataSource);
         template.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
         template.setMaxRows(MAX_ROWS);
         this.jdbc = new NamedParameterJdbcTemplate(template);
     }
 
-    /** 用只读账号连接外部库；PG 额外通过连接参数强制只读事务。 */
+    /** 用只读账号连接外部库；PG 额外通过连接参数强制只读事务，其余驱动尝试 setReadOnly(true)。 */
     public static JdbcQuerySource external(String url, String user, String password) {
         if (url == null || url.isBlank()) throw new IllegalArgumentException("缺少数据源 JDBC 地址");
         var source = new DriverManagerDataSource(url, user == null ? "" : user, password == null ? "" : password);
         source.setConnectionProperties(readOnlyProperties(url));
-        return new JdbcQuerySource(source);
+        return new JdbcQuerySource(source, true);
     }
 
     /** 内置演示库，不需要只读强制。 */
     public static JdbcQuerySource embedded(String url, String user, String password) {
-        return new JdbcQuerySource(new DriverManagerDataSource(url, user, password));
+        return new JdbcQuerySource(new DriverManagerDataSource(url, user, password), false);
+    }
+
+    private static DataSource readOnlyDataSource(DataSource delegate) {
+        return new DelegatingDataSource(delegate) {
+            @Override
+            public Connection getConnection() throws SQLException {
+                return markReadOnly(super.getConnection());
+            }
+
+            @Override
+            public Connection getConnection(String username, String password) throws SQLException {
+                return markReadOnly(super.getConnection(username, password));
+            }
+        };
+    }
+
+    private static Connection markReadOnly(Connection connection) {
+        try {
+            connection.setReadOnly(true);
+        } catch (SQLException ignored) {
+            // 部分 JDBC 驱动不支持动态切换只读状态，仍由账号权限、PG 参数与 SqlGuard 保障。
+        }
+        return connection;
     }
 
     @Override

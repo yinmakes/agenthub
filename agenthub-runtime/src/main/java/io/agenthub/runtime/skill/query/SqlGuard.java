@@ -14,6 +14,8 @@ public final class SqlGuard {
     private static final Pattern STRING_LITERAL = Pattern.compile("'(?:''|[^'])*'");
     private static final Pattern NAMED_PARAM = Pattern.compile("(?<![:\\w]):([a-z][a-z0-9_]*)");
     private static final Pattern READ_ONLY = Pattern.compile("(?is)\\A\\s*(select|with)\\b.*\\z");
+    private static final Pattern WRITE_KEYWORD = Pattern.compile(
+            "(?i)\\b(insert|update|delete|drop|alter|truncate|create|merge|replace|grant|revoke|copy|call|execute)\\b");
 
     private SqlGuard() {}
 
@@ -30,6 +32,7 @@ public final class SqlGuard {
         String body = strip(sql);
         if (body.indexOf(';') >= 0) throw new IllegalArgumentException("只读查询不能包含分号");
         if (!READ_ONLY.matcher(body).matches()) throw new IllegalArgumentException("只读查询必须以 SELECT 或 WITH 开始");
+        if (WRITE_KEYWORD.matcher(body).find()) throw new IllegalArgumentException("只读查询不能包含写操作或 DDL 语句");
     }
 
     private static String strip(String sql) {

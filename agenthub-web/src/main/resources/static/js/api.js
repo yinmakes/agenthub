@@ -10,6 +10,9 @@ export async function api(path, { method = 'GET', body } = {}) {
   let value = {};
   try { value = text ? JSON.parse(text) : {}; } catch { value = {}; }
   if (!response.ok) {
+    if (response.status === 401 && path !== '/auth/login' && path !== '/auth/me') {
+      window.dispatchEvent(new CustomEvent('agenthub:unauthorized'));
+    }
     throw new Error(value.message || value.error || `请求失败（HTTP ${response.status}）`);
   }
   return value;

@@ -6,9 +6,12 @@ import io.agenthub.server.execution.ExecutionService;
 import io.agenthub.server.execution.ExecutionService.RunSummary;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.CapabilityService.Capability;
+import io.agenthub.server.security.AuthFilter;
+import io.agenthub.server.security.AuthService;
 import io.agenthub.server.skill.SkillService;
-import io.agenthub.server.skill.SkillService.Draft;
+import io.agenthub.server.skill.SkillService.DraftSummary;
 import io.agenthub.server.skill.SkillService.ReleaseSummary;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,13 +42,18 @@ class StudioController {
     }
 
     @GetMapping("/studio")
-    Overview overview() {
+    Overview overview(HttpServletRequest request) {
         var status = modelSettings.status();
-        return new Overview(status.mode(), status.modelName(), status.overridden(), capabilities.configuredSources(),
-                capabilities.list(), skills.drafts(), skills.releases(), agents.list(), execution.recent());
+        var user = (AuthService.UserInfo) request.getAttribute(AuthFilter.USER_ATTR);
+        var runs = user != null && "VIEWER".equals(user.role())
+                ? execution.recentForOwner(user.id())
+                : execution.recent();
+        return new Overview(status.mode(), status.modelName(), status.activeLabel(), status.overridden(),
+                capabilities.configuredSources(), capabilities.list(), skills.draftSummaries(), skills.releases(),
+                agents.list(), runs);
     }
 
-    record Overview(String mode, String model, boolean modelOverridden, Map<String, Boolean> externalSources,
-                    List<Capability> capabilities, List<Draft> drafts, List<ReleaseSummary> releases,
-                    List<Agent> agents, List<RunSummary> runs) {}
+    record Overview(String mode, String model, String modelLabel, boolean modelOverridden,
+                    Map<String, Boolean> externalSources, List<Capability> capabilities, List<DraftSummary> drafts,
+                    List<ReleaseSummary> releases, List<Agent> agents, List<RunSummary> runs) {}
 }

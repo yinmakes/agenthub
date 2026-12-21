@@ -62,6 +62,10 @@ const PATHS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   loading: '<path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/>',
+  evals: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
 };
 
 export function icon(name, size = 16) {
@@ -75,10 +79,11 @@ export function icon(name, size = 16) {
 
 /* ---------- 状态与标签 ---------- */
 const STATUS = {
-  SUCCEEDED: ['ok', '已完成'], SUCCESS: ['ok', '成功'],
+  SUCCEEDED: ['ok', '已完成'], SUCCESS: ['ok', '成功'], COMPLETED: ['ok', '已完成'],
   FAILED: ['err', '失败'], ERROR: ['err', '失败'],
-  RUNNING: ['info', '运行中', 'live'], QUEUED: ['neutral', '排队中'],
-  INTERRUPTED: ['warn', '已中断'], DENIED: ['warn', '已拒绝'], RETURNED: ['neutral', '已返回'],
+  RUNNING: ['info', '运行中', 'live'], QUEUED: ['neutral', '排队中'], PENDING: ['neutral', '待运行'],
+  INTERRUPTED: ['warn', '已中断'], CANCELLED: ['warn', '已取消'], DENIED: ['warn', '已拒绝'], RETURNED: ['neutral', '已返回'],
+  REGRESSED: ['err', '回归'], FIXED: ['ok', '修复'], STILL_PASS: ['ok', '稳定通过'], STILL_FAIL: ['warn', '持续失败'], NEW: ['info', '新增'],
 };
 const ACTIVE = new Set(['RUNNING', 'QUEUED']);
 export const isActive = status => ACTIVE.has(status);
@@ -119,6 +124,21 @@ export function absoluteTime(iso, { year = true } = {}) {
   });
 }
 
+export function formatDuration(ms) {
+  if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return '—';
+  const n = Number(ms);
+  if (n < 1000) return `${Math.round(n)} ms`;
+  if (n < 60000) return `${(n / 1000).toFixed(n < 10000 ? 2 : 1)} s`;
+  const m = Math.floor(n / 60000);
+  const s = ((n % 60000) / 1000).toFixed(0);
+  return `${m}m ${s}s`;
+}
+
+export function formatTokens(n) {
+  if (n === null || n === undefined || Number.isNaN(Number(n))) return '—';
+  return Number(n).toLocaleString('zh-CN');
+}
+
 /* ---------- 提示 ---------- */
 export function toast(message, tone = 'success') {
   const item = h('div', { class: 'toast', 'data-tone': tone, role: tone === 'error' ? 'alert' : 'status' },
@@ -138,7 +158,7 @@ export async function copyText(text, message = '已复制到剪贴板') {
 let openCloser = null;
 export function closeOverlay() { openCloser?.(); }
 
-export function drawer({ title, description, content, submitText = '确定', cancelText = '取消', busyText = '处理中…', size = 'default', onSubmit }) {
+export function drawer({ title, description, content, submitText = '确定', cancelText = '取消', busyText = '处理中…', size = 'default', hideFooter = false, onSubmit }) {
   closeOverlay();
   const trigger = document.activeElement;
   const error = h('div', { class: 'form-error', role: 'alert', hidden: true });
@@ -152,7 +172,7 @@ export function drawer({ title, description, content, submitText = '确定', can
       h('div', {}, h('h2', { id: 'drawer-title' }, title), description && h('p', {}, description)),
       h('button', { class: 'btn ghost', type: 'button', 'aria-label': '关闭', onclick: () => close() }, icon('x'))),
     h('div', { class: 'drawer-body' }, form),
-    h('div', { class: 'drawer-foot' },
+    hideFooter ? null : h('div', { class: 'drawer-foot' },
       h('button', { class: 'btn secondary', type: 'button', onclick: () => close() }, cancelText), submit));
   let busy = false;
   function close() {

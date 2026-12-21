@@ -30,7 +30,8 @@ class OpenAiCompatibleModelTest {
                         {"id":"chatcmpl-1","choices":[{"index":0,"message":{"role":"assistant","content":null,
                         "tool_calls":[{"id":"call-1","type":"function",
                         "function":{"name":"production_by_station","arguments":"{\\"station\\":\\"ST-001\\"}"}}]},
-                        "finish_reason":"tool_calls"}]}
+                        "finish_reason":"tool_calls"}],
+                        "usage":{"prompt_tokens":120,"completion_tokens":35,"total_tokens":155}}
                         """.getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, body.length);
@@ -53,6 +54,10 @@ class OpenAiCompatibleModelTest {
             var use = (ToolUseBlock) response.getContent().getFirst();
             assertEquals("production_by_station", use.getName());
             assertEquals("ST-001", use.getInput().get("station"));
+            assertNotNull(response.getUsage());
+            assertEquals(120, response.getUsage().getInputTokens());
+            assertEquals(35, response.getUsage().getOutputTokens());
+            assertEquals(155, response.getUsage().getTotalTokens());
 
             var request = new com.fasterxml.jackson.databind.ObjectMapper().readTree(received.get());
             assertEquals("Bearer test-key", authorization.get());

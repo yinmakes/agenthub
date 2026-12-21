@@ -136,6 +136,34 @@ class HttpToolTest {
                 new HttpRequestSpec("GET", origin, "/x", Map.of(), null, null), "X-Api Key", "v"));
     }
 
+    @Test
+    void rejectsHeaderCrlfInjectionAndMalformedPickPath() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/ok", exchange -> {
+            try (exchange) {
+                byte[] body = "{\"data\":\"v\"}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            var origin = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            var toolkit = new Toolkit();
+            var spec = new HttpRequestSpec("GET", origin, "/ok", Map.of("X-Tag", "{{tag}}"), null, "$.data");
+            HttpTool.binding("lookup", "测试", spec, "", "").register(toolkit);
+            var injected = toolkit.getTool("lookup").callAsync(call(Map.of("tag", "a\r\nX-Evil: 1"))).block(Duration.ofSeconds(3));
+            assertNotNull(injected);
+            assertNotEquals(ToolResultState.SUCCESS, injected.getState());
+            assertTrue(injected.getOutput().toString().contains("换行符"), injected::toString);
+            assertThrows(java.io.IOException.class, () -> HttpTool.pick("{\"data\":\"v\"}", "$.data@@@"));
+            assertThrows(java.io.IOException.class, () -> HttpTool.pick("{\"data\":\"v\"}", "   "));
+            assertEquals("{\"data\":\"v\"}", HttpTool.pick("{\"data\":\"v\"}", "$"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static ToolCallParam call(Map<String, Object> input) {
         var use = ToolUseBlock.builder().id("lookup-1").name("lookup").input(input).build();
         return ToolCallParam.builder().toolUseBlock(use).input(input).build();

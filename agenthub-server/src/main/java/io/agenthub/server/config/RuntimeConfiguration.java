@@ -7,6 +7,7 @@ import io.agenthub.server.credential.RuntimeCredentials;
 import io.agenthub.server.execution.RunExecutor;
 import io.agenthub.server.plugin.CapabilityUsage;
 import io.agenthub.server.plugin.ToolAssembler;
+import io.agenthub.server.skill.SkillUsage;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -24,6 +25,11 @@ class RuntimeConfiguration {
     }
 
     @Bean
+    SkillUsage skillUsage(ObjectProvider<AgentService> agents) {
+        return releaseId -> agents.getObject().referencingRelease(releaseId);
+    }
+
+    @Bean
     AgentScopeModels agentModels(RuntimeCredentials credentials) {
         return new AgentScopeModels(credentials.modelKey(), credentials.modelBaseUrl(),
                 credentials.modelCompletionsPath(), credentials.modelApiKey(), credentials.modelName());
@@ -36,7 +42,8 @@ class RuntimeConfiguration {
 
     @Bean
     RunExecutor runExecutor(HarnessRuntime runtime, ToolAssembler tools) {
-        return (spec, granted, onTool) -> runtime.execute(spec, tools.assemble(granted, spec.skill()), onTool);
+        return (spec, granted, onEvent, onDelta) ->
+                runtime.execute(spec, tools.assemble(granted, spec.skill()), onEvent, onDelta);
     }
 
     @Bean

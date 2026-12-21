@@ -48,6 +48,15 @@ class WorkflowTest {
             String release = call("POST", "skills/check-report/publish", null, 201).path("id").asText();
             String edited = original + "\n展示新草稿";
             call("PUT", "skills/check-report", Map.of("markdown", edited), 200);
+            // 总览接口只返回草稿摘要，正文通过按需接口获取
+            var studio = call("GET", "studio", null, 200);
+            for (var draftSummary : studio.path("drafts")) {
+                assertTrue(draftSummary.path("pack").isMissingNode(), draftSummary::toString);
+                if ("check-report".equals(draftSummary.path("name").asText())) {
+                    assertEquals("报表复核", draftSummary.path("description").asText());
+                }
+            }
+            assertEquals(edited, call("GET", "skills/check-report", null, 200).at("/pack/markdown").asText());
             call("POST", "capabilities", Map.of("id", "external_read", "kind", "HTTP", "source", "external",
                     "description", "测试连接", "operation", "/test"), 201);
             String agent = call("POST", "agents", Map.of("name", "验收", "instructions", "生成报表",
@@ -72,6 +81,18 @@ class WorkflowTest {
             assertEquals("datasource", sqlRun.at("/spec/tools/0/operation").asText());
             assertTrue(sqlRun.path("trace").toString().contains("production_by_station"), sqlRun::toString);
             assertTrue(sqlRun.path("output").asText().contains("95.75"), sqlRun::toString);
+            assertTrue(sqlRun.path("durationMs").isNumber(), sqlRun::toString);
+            assertTrue(sqlRun.path("trace").toString().contains("MODEL"), sqlRun::toString);
+            boolean hasDetailedTool = false;
+            for (var ev : sqlRun.path("trace")) {
+                if ("TOOL".equals(ev.path("kind").asText()) && "production_by_station".equals(ev.path("tool").asText())) {
+                    assertTrue(ev.path("input").asText().contains("ST-002"), ev::toString);
+                    assertTrue(ev.path("output").asText().contains("95.75"), ev::toString);
+                    assertTrue(ev.path("durationMs").isNumber(), ev::toString);
+                    hasDetailedTool = true;
+                }
+            }
+            assertTrue(hasDetailedTool, () -> "Missing detailed tool trace: " + sqlRun.path("trace"));
 
             // 技能定义了查询却没有数据源、或绑定两个数据源，都在创建 Agent 时拒绝
             var noSource = call("POST", "agents", Map.of("name", "缺数据源", "instructions", "查产量",
@@ -99,6 +120,59 @@ class WorkflowTest {
             call("DELETE", "capabilities/external_read", null, 204);
             // 历史运行保存的是当时的配置快照，删除智能体后仍可读取
             assertEquals("SUCCEEDED", call("GET", "runs/" + published.path("id").asText(), null, 200).path("status").asText());
+
+            // 存储拆分校验：快照表仅 1 行，事件表按 seq 追加，支持分页筛选且不返回 snapshot
+            String publishedId = published.path("id").asText();
+            assertEquals(1, jdbc.queryForObject("SELECT COUNT(1) FROM run_snapshots WHERE run_id = ?", Integer.class, publishedId));
+            assertTrue(jdbc.queryForObject("SELECT COUNT(1) FROM run_events WHERE run_id = ?", Integer.class, publishedId) >= 1);
+            var filtered = call("GET", "runs?status=SUCCEEDED&limit=2", null, 200);
+            assertEquals(2, filtered.size());
+            assertTrue(filtered.get(0).path("spec").isMissingNode(), filtered::toString);
+            assertTrue(call("GET", "runs?q=ST-002&limit=10", null, 200).size() >= 1);
+
+            // 技能附带文件在线增改删 + 校验 + 草稿/版本删除与引用保护
+            String yaml = """
+                    queries:
+                      by_station:
+                        description: 按站号查产量
+                        params:
+                          station:
+                            description: 站号
+                    """;
+            String goodSql = "SELECT station, production_tons FROM production WHERE station = :station";
+            var withQueries = call("PUT", "skills/check-report", Map.of(
+                    "markdown", edited,
+                    "files", Map.of("queries/queries.yaml", yaml, "queries/by_station.sql", goodSql)), 200);
+            assertTrue(withQueries.at("/pack/resources").has("queries/queries.yaml"), withQueries::toString);
+            assertTrue(withQueries.at("/pack/resources").has("queries/by_station.sql"), withQueries::toString);
+            var studioAfterEdit = call("GET", "studio", null, 200);
+            boolean sawQueryCount = false;
+            for (var d : studioAfterEdit.path("drafts")) {
+                if ("check-report".equals(d.path("name").asText())) {
+                    assertEquals(1, d.path("queries").asInt());
+                    sawQueryCount = true;
+                }
+            }
+            assertTrue(sawQueryCount);
+            call("PUT", "skills/check-report", Map.of(
+                    "markdown", edited,
+                    "files", Map.of("queries/by_station.sql", "DELETE FROM production")), 400);
+            var removedQueries = call("PUT", "skills/check-report", Map.of(
+                    "markdown", edited,
+                    "removeFiles", List.of("queries/queries.yaml", "queries/by_station.sql")), 200);
+            assertTrue(removedQueries.at("/pack/resources").isEmpty(), removedQueries::toString);
+
+            // 删除仍被智能体引用的发布版本须拒绝；删除草稿不影响已发布版本
+            String tempAgent = call("POST", "agents", Map.of("name", "引用校验", "instructions", "生成报表",
+                    "releaseId", release, "capabilityIds", List.of("production_by_station")), 201).path("id").asText();
+            var blockedRelease = call("DELETE", "releases/" + release, null, 400);
+            assertTrue(blockedRelease.path("message").asText().contains("引用"), blockedRelease::toString);
+            call("DELETE", "skills/check-report", null, 204);
+            call("GET", "skills/check-report", null, 404);
+            assertEquals(release, call("GET", "releases/" + release, null, 200).path("id").asText());
+            call("DELETE", "agents/" + tempAgent, null, 204);
+            call("DELETE", "releases/" + release, null, 204);
+            call("DELETE", "releases/" + release, null, 404);
         }
     }
 

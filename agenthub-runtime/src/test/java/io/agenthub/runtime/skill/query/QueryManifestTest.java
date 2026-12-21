@@ -83,6 +83,9 @@ class QueryManifestTest {
     void rejectsSemicolonsAndMissingSqlFile() {
         assertThrows(IllegalArgumentException.class, () -> SqlGuard.requireReadOnly("SELECT 1; DROP TABLE x"));
         assertThrows(IllegalArgumentException.class, () -> SqlGuard.requireReadOnly("WITH x AS (SELECT 1); SELECT * FROM x"));
+        assertThrows(IllegalArgumentException.class,
+                () -> SqlGuard.requireReadOnly("WITH d AS (DELETE FROM production RETURNING *) SELECT * FROM d"));
+        assertDoesNotThrow(() -> SqlGuard.requireReadOnly("SELECT created_at, updated_at FROM production WHERE station = :station"));
         var e = assertThrows(IllegalArgumentException.class, () -> QueryManifest.read(Map.of(
                 "queries/queries.yaml", """
                         queries:

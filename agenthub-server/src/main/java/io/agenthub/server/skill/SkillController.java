@@ -2,6 +2,7 @@ package io.agenthub.server.skill;
 
 import io.agenthub.runtime.skill.SkillPack;
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
 import org.springframework.http.MediaType;
 import org.springframework.web.multipart.MultipartFile;
@@ -17,6 +18,11 @@ class SkillController {
         this.skills = skills;
     }
 
+    @GetMapping("/skills/{name}")
+    SkillService.Draft get(@PathVariable String name) {
+        return skills.requireDraft(name);
+    }
+
     @PostMapping("/skills")
     @ResponseStatus(HttpStatus.CREATED)
     SkillService.Draft create(@RequestBody Markdown draft) {
@@ -24,8 +30,14 @@ class SkillController {
     }
 
     @PutMapping("/skills/{name}")
-    SkillService.Draft edit(@PathVariable String name, @RequestBody Markdown draft) {
-        return skills.editDraft(name, draft.markdown());
+    SkillService.Draft edit(@PathVariable String name, @RequestBody DraftUpdate draft) {
+        return skills.editDraft(name, draft.markdown(), draft.files(), draft.removeFiles());
+    }
+
+    @DeleteMapping("/skills/{name}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteDraft(@PathVariable String name) {
+        skills.deleteDraft(name);
     }
 
     @PostMapping("/skills/generate")
@@ -50,6 +62,13 @@ class SkillController {
     @GetMapping("/releases/{id}")
     SkillService.Release release(@PathVariable String id) { return skills.requireRelease(id); }
 
+    @DeleteMapping("/releases/{id}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void deleteRelease(@PathVariable String id) {
+        skills.deleteRelease(id);
+    }
+
     record Markdown(String markdown) {}
+    record DraftUpdate(String markdown, Map<String, String> files, List<String> removeFiles) {}
     record Generate(String name, String request) {}
 }

@@ -2,6 +2,7 @@ package io.agenthub.runtime.tool.query;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.sql.Array;
 import java.sql.Timestamp;
 import java.time.LocalDate;
@@ -55,7 +56,7 @@ public final class QueryResults {
             }
         }
         if (value instanceof LocalDate || value instanceof Number || value instanceof Boolean || value instanceof String) {
-            return value instanceof BigDecimal decimal && decimal.scale() > 6 ? decimal.setScale(6, BigDecimal.ROUND_HALF_UP) : value;
+            return value instanceof BigDecimal decimal && decimal.scale() > 6 ? decimal.setScale(6, RoundingMode.HALF_UP) : value;
         }
         return value.toString();
     }
