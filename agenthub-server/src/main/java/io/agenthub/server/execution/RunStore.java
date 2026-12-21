@@ -48,8 +48,9 @@ class RunStore {
                             id, status, agent_id, agent_name, skill_name, release_id, is_draft,
                             task, model, output, error, created_at, started_at, finished_at,
                             duration_ms, input_tokens, output_tokens, total_tokens,
-                            eval_run_id, owner_id, created_epoch_ms
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            eval_run_id, owner_id, created_epoch_ms, conversation_id,
+                            parent_run_id, depth
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                 run.id(), run.status(),
                 spec == null || spec.agent() == null ? null : spec.agent().id(),
@@ -60,7 +61,8 @@ class RunStore {
                 run.task(), run.model(), run.output(), run.error(),
                 run.createdAt(), run.startedAt(), run.finishedAt(),
                 run.durationMs(), run.inputTokens(), run.outputTokens(), run.totalTokens(),
-                run.evalRunId(), run.ownerId(), createdEpochMs);
+                run.evalRunId(), run.ownerId(), createdEpochMs, run.conversationId(),
+                run.parentRunId(), run.depth());
         if (spec != null) {
             jdbc.update("INSERT INTO run_snapshots (run_id, payload) VALUES (?, ?)", run.id(), writeJson(spec));
         }
@@ -125,7 +127,8 @@ class RunStore {
                             run.model(), run.output(), "服务重启时运行中断，可重新发起",
                             run.startedAt(), Instant.now().toString(), run.durationMs(),
                             run.inputTokens(), run.outputTokens(), run.totalTokens(),
-                            run.evalRunId(), run.ownerId(), run.isDraft())
+                            run.evalRunId(), run.ownerId(), run.isDraft(), run.conversationId(),
+                            run.parentRunId(), run.depth(), run.childRuns())
                     : run;
             insertQueued(normalized, epoch);
             List<RunEvent> events = normalized.trace() == null ? List.of() : normalized.trace();
@@ -143,8 +146,9 @@ class RunStore {
         var sql = new StringBuilder("""
                 SELECT id, status, task, created_at, agent_id, agent_name, model,
                        duration_ms, input_tokens, output_tokens, total_tokens,
-                       eval_run_id, owner_id, is_draft, created_epoch_ms
-                FROM runs WHERE 1 = 1
+                       eval_run_id, owner_id, is_draft, created_epoch_ms, conversation_id,
+                       parent_run_id, depth
+                FROM runs WHERE parent_run_id IS NULL
                 """);
         var params = new ArrayList<>();
         if (ownerId != null && !ownerId.isBlank()) {
@@ -190,36 +194,82 @@ class RunStore {
         return catalog.require(LEGACY_RUNS, id);
     }
 
+    List<Run> listByConversation(String conversationId) {
+        return jdbc.query("""
+                        SELECT id, status, task, created_at, model, output, error,
+                               started_at, finished_at, duration_ms, input_tokens, output_tokens,
+                               total_tokens, eval_run_id, owner_id, is_draft, conversation_id,
+                               parent_run_id, depth
+                        FROM runs
+                        WHERE conversation_id = ? AND parent_run_id IS NULL
+                        ORDER BY created_epoch_ms ASC, id ASC
+                        """,
+                (rs, row) -> mapRun(rs), conversationId);
+    }
+
+    List<RunSummary> listChildren(String parentRunId) {
+        return jdbc.query("""
+                        SELECT id, status, task, created_at, agent_id, agent_name, model,
+                               duration_ms, input_tokens, output_tokens, total_tokens,
+                               eval_run_id, owner_id, is_draft, created_epoch_ms, conversation_id,
+                               parent_run_id, depth
+                        FROM runs
+                        WHERE parent_run_id = ?
+                        ORDER BY created_epoch_ms ASC, id ASC
+                        """,
+                this::mapSummary, parentRunId);
+    }
+
+    boolean hasActiveInConversation(String conversationId) {
+        Integer count = jdbc.queryForObject(
+                "SELECT COUNT(1) FROM runs WHERE conversation_id = ? AND status IN ('QUEUED', 'RUNNING')",
+                Integer.class, conversationId);
+        return count != null && count > 0;
+    }
+
+    void unlinkConversation(String conversationId) {
+        jdbc.update("UPDATE runs SET conversation_id = NULL WHERE conversation_id = ?", conversationId);
+    }
+
     private Optional<Run> find(String id) {
         return jdbc.query("""
                         SELECT id, status, task, created_at, model, output, error,
                                started_at, finished_at, duration_ms, input_tokens, output_tokens,
-                               total_tokens, eval_run_id, owner_id, is_draft
+                               total_tokens, eval_run_id, owner_id, is_draft, conversation_id,
+                               parent_run_id, depth
                         FROM runs WHERE id = ?
                         """,
-                (rs, row) -> {
-                    RunSnapshot spec = loadSnapshot(id);
-                    List<RunEvent> events = loadEvents(id);
-                    return new Run(
-                            rs.getString("id"),
-                            rs.getString("status"),
-                            rs.getString("task"),
-                            rs.getString("created_at"),
-                            spec,
-                            events,
-                            rs.getString("model"),
-                            rs.getString("output"),
-                            rs.getString("error"),
-                            rs.getString("started_at"),
-                            rs.getString("finished_at"),
-                            nullableLong(rs, "duration_ms"),
-                            nullableInt(rs, "input_tokens"),
-                            nullableInt(rs, "output_tokens"),
-                            nullableInt(rs, "total_tokens"),
-                            rs.getString("eval_run_id"),
-                            rs.getString("owner_id"),
-                            rs.getBoolean("is_draft"));
-                }, id).stream().findFirst();
+                (rs, row) -> mapRun(rs), id).stream().findFirst();
+    }
+
+    private Run mapRun(ResultSet rs) throws SQLException {
+        String id = rs.getString("id");
+        RunSnapshot spec = loadSnapshot(id);
+        List<RunEvent> events = loadEvents(id);
+        List<RunSummary> children = listChildren(id);
+        return new Run(
+                id,
+                rs.getString("status"),
+                rs.getString("task"),
+                rs.getString("created_at"),
+                spec,
+                events,
+                rs.getString("model"),
+                rs.getString("output"),
+                rs.getString("error"),
+                rs.getString("started_at"),
+                rs.getString("finished_at"),
+                nullableLong(rs, "duration_ms"),
+                nullableInt(rs, "input_tokens"),
+                nullableInt(rs, "output_tokens"),
+                nullableInt(rs, "total_tokens"),
+                rs.getString("eval_run_id"),
+                rs.getString("owner_id"),
+                rs.getBoolean("is_draft"),
+                rs.getString("conversation_id"),
+                rs.getString("parent_run_id"),
+                rs.getInt("depth"),
+                children);
     }
 
     private RunSnapshot loadSnapshot(String runId) {
@@ -269,7 +319,10 @@ class RunStore {
                 rs.getString("eval_run_id"),
                 rs.getString("owner_id"),
                 rs.getBoolean("is_draft"),
-                rs.getLong("created_epoch_ms"));
+                rs.getLong("created_epoch_ms"),
+                rs.getString("conversation_id"),
+                rs.getString("parent_run_id"),
+                rs.getInt("depth"));
     }
 
     private static Long nullableLong(ResultSet rs, String col) throws SQLException {

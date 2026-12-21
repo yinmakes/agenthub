@@ -1,4 +1,5 @@
 /* 通用界面基座：元素构建、图标、徽标、抽屉、对话框、提示、Markdown。 */
+import { renderChart } from './chart.js';
 
 let sequence = 0;
 
@@ -66,6 +67,9 @@ const PATHS = {
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
   trash: '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2"/>',
+  chat: '<path d="M21 15a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/>',
+  send: '<path d="M22 2 11 13M22 2l-7 20-4-9-9-4 20-7z"/>',
+  panelLeft: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/>',
 };
 
 export function icon(name, size = 16) {
@@ -289,6 +293,7 @@ function inline(source) {
 export function markdown(text) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out = [];
+  const charts = [];
   let paragraph = [];
   let index = 0;
   const flush = () => {
@@ -302,11 +307,17 @@ export function markdown(text) {
     const trimmed = line.trim();
     if (trimmed.startsWith('```')) {
       flush();
+      const lang = trimmed.slice(3).trim().toLowerCase();
       const buffer = [];
       index++;
       while (index < lines.length && !lines[index].trim().startsWith('```')) buffer.push(lines[index++]);
       index++;
-      out.push(`<pre><code>${escapeHtml(buffer.join('\n'))}</code></pre>`);
+      if (lang === 'chart') {
+        charts.push(buffer.join('\n'));
+        out.push(`<div class="chart-slot" data-chart-index="${charts.length - 1}"></div>`);
+      } else {
+        out.push(`<pre><code>${escapeHtml(buffer.join('\n'))}</code></pre>`);
+      }
       continue;
     }
     if (!trimmed) { flush(); index++; continue; }
@@ -357,5 +368,11 @@ export function markdown(text) {
   const el = document.createElement('div');
   el.className = 'md';
   el.innerHTML = out.join('\n');
+  if (charts.length) {
+    el.querySelectorAll('.chart-slot').forEach(slot => {
+      const chartIndex = Number(slot.dataset.chartIndex);
+      slot.replaceWith(renderChart(charts[chartIndex]));
+    });
+  }
   return el;
 }

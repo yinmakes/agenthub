@@ -1,5 +1,6 @@
 package io.agenthub.runtime.agentscope;
 
+import io.agenthub.runtime.api.ModelConfig;
 import io.agenthub.runtime.api.RunResult;
 import io.agenthub.runtime.api.SkillDraftGenerator;
 import io.agentscope.core.message.Msg;
@@ -53,27 +54,51 @@ public final class AgentScopeModels implements SkillDraftGenerator {
                     3. 按用户要求交付结果。
                     """.formatted(name, request.strip(), tools);
         }
-        var response = model.stream(List.of(
+        var responses = model.stream(List.of(
                 Msg.builder().role(MsgRole.SYSTEM).textContent("""
                         生成一个可审核的 Agent Skill 草稿。只输出 SKILL.md 全文，
                         使用 YAML 头部 name 和 description，然后给出具体步骤和验收方法。
                         name 必须是指定值，只能引用给定能力，无权执行任何操作。不要用围栏包装全文。
                         """).build(),
                 Msg.builder().role(MsgRole.USER).textContent("name: " + name + "\n可引用能力: " + capabilities + "\n目标:\n" + request).build()),
-                List.of(), GenerateOptions.builder().build()).blockLast(Duration.ofSeconds(45));
-        if (response == null) throw new IllegalStateException("模型未返回技能草稿");
-        return response.getContent().stream().filter(TextBlock.class::isInstance)
-                .map(TextBlock.class::cast).map(TextBlock::getText).reduce("", String::concat).strip();
+                List.of(), GenerateOptions.builder().build()).collectList().block(Duration.ofSeconds(45));
+        if (responses == null || responses.isEmpty()) throw new IllegalStateException("模型未返回技能草稿");
+        String draft = responses.stream()
+                .flatMap(response -> response.getContent() == null ? java.util.stream.Stream.empty() : response.getContent().stream())
+                .filter(TextBlock.class::isInstance)
+                .map(TextBlock.class::cast).map(TextBlock::getText)
+                .reduce("", String::concat).strip();
+        if (draft.isBlank()) throw new IllegalStateException("模型未返回技能草稿");
+        return draft;
     }
 
     Model forRun(String skillId) {
-        Model model = chatModel();
-        return model != null ? model : new ReportDemoModel(skillId);
+        return forRun(skillId, null);
+    }
+
+    Model forRun(String skillId, ModelConfig override) {
+        if (override == null) {
+            Model model = chatModel();
+            return model != null ? model : new ReportDemoModel(skillId);
+        }
+        return switch (override.mode()) {
+            case "DEMO" -> new ReportDemoModel(skillId);
+            case "OPENAI" -> new OpenAiCompatibleModel(override.openAiBaseUrl(), override.openAiCompletionsPath(),
+                    override.openAiKey(), override.modelName());
+            case "DASHSCOPE" -> DashScopeChatModel.builder().apiKey(override.dashScopeKey())
+                    .modelName(override.modelName()).stream(true).build();
+            default -> throw new IllegalArgumentException("不支持的模型协议：" + override.mode());
+        };
     }
 
     /** 真实模型的运行结果：模型给出了回答，且被调用的工具没有以失败告终。 */
     RunResult outcome(String output, Set<String> successfulTools, Set<String> failedTools) {
-        return new RunResult(modelName, output, failedTools.isEmpty());
+        return outcome(null, output, successfulTools, failedTools);
+    }
+
+    RunResult outcome(String resolvedModelName, String output, Set<String> successfulTools, Set<String> failedTools) {
+        String recorded = (resolvedModelName == null || resolvedModelName.isBlank()) ? modelName : resolvedModelName;
+        return new RunResult(recorded, output, failedTools.isEmpty());
     }
 
     private Model chatModel() {
@@ -81,7 +106,7 @@ public final class AgentScopeModels implements SkillDraftGenerator {
             return new OpenAiCompatibleModel(openAiBaseUrl, openAiCompletionsPath, openAiKey, modelName);
         }
         if (!dashScopeKey.isBlank()) {
-            return DashScopeChatModel.builder().apiKey(dashScopeKey).modelName(modelName).stream(false).build();
+            return DashScopeChatModel.builder().apiKey(dashScopeKey).modelName(modelName).stream(true).build();
         }
         return null;
     }

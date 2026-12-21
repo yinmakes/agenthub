@@ -1,6 +1,36 @@
 # AgentHub
 
-AgentHub 是一个独立的 Java 智能体工作台。首版使用 Spring Boot 3.5、Java 21 和 AgentScope Java 2.0.5，默认通过本机浏览器操作。
+AgentHub 是一个独立运行的 Java 智能体工作台，基于 **Java 21**、**Spring Boot 3.5**、**AgentScope Java 2.0.5** 和零构建步骤的原生 HTML/CSS/ES Modules 前端打造。项目聚焦**模型按业务实时编排、只读安全问数、多 Agent 主从协作、完整可观测 Trace 与确定性回归评测**。
+
+---
+
+## 核心能力
+
+- **多轮交互对话与真 SSE 流式输出**
+  - 提供独立「对话」双栏工作台（`#/chat`），默认支持左侧会话管理（新建、切换、二次确认删除）与主侧栏一键收起/展开。
+  - OpenAI 兼容模型（`stream: true` + `stream_options.include_usage`）与 DashScope 模型均已启用真实逐字流式推送，支持分片 `tool_calls` 聚合、尾部 Token 用量采集与兼容回退。
+  - 每轮对话自动携带最近 **6 轮 / ≤8000 字符** 的已成功历史上下文，生成中支持实时「停止生成」，回复内置零依赖 **CSP 安全原生 SVG 图表渲染**（柱状图、折线图、饼图）与可折叠执行轨迹。
+- **多 Agent 主从动态委派（`Agent-as-a-Tool`）**
+  - 任意已配置智能体均可作为领域专家挂载到总控智能体的 `subAgentIds` 下，运行时通过 `DelegateTool`（`delegate_<id>`，120s 独立超时、`boundedElastic` 并发）供总控实时决定单专家、串行或并行委派。
+  - **模型分层**：子专家严格使用各自绑定的模型配置（天然支持“强模型总控 + 轻快模型专家”）。
+  - **安全护栏**：配置期做存在性校验、禁止自引用与 **DFS 有向无环图（DAG）防环**，删除被委派专家时做引用保护；运行期内联执行避免线程池死锁，支持最大深度 `2`、单次最多委派 `6` 次、共享剩余超时与**父子级联取消**。
+  - **父子 `Run` 树**：顶层运行列表仅展示主运行，详情页与对话回复中可直接点开每个子专家的完整轨迹、模型、耗时与 Token。
+- **模型管理与按智能体绑定**
+  - 支持保存多个 **OpenAI 兼容**（vLLM / Ollama / 私有网关）与 **DashScope** 模型配置，全局默认模型一键切换并持久化恢复。
+  - 每个智能体可独立指定所需模型（留空跟随全局默认），删除仍被引用的模型配置会自动拦截。
+- **统一外部能力接入与加密凭据**
+  - 支持 **HTTP 接口**、**只读 JDBC 数据源** 与 **Streamable HTTP MCP** 三类外部能力，提供在线连通性测试与 MCP 工具发现（`POST /api/capabilities/mcp-tools`）。
+  - 外部 JDBC 数据源统一由 **HikariCP 连接池**托管（按连接摘要缓存复用、空闲淘汰、变更/删除回收与优雅关闭），并通过“账号权限 + 连接只读事务 + `SqlGuard` 校验”保证只读安全。
+  - 模型 API Key 与 HTTP/JDBC/MCP 凭据统一支持 **AES-256-GCM 加密入库（`SecretVault`）** 或环境变量引用名，接口、日志、运行快照与前端页面永不回显明文密钥。
+- **技能包与平台内置基础工具**
+  - 技能支持标准 `SKILL.md` 与 `queries/` 在线新建、编辑、ZIP 导入、草稿试跑及不可变版本发布；删除草稿、发布版本或能力前自动检查引用关系。
+  - 提供纯 JVM 内存执行的内置基础工具组（`util_*`）：`datetime`（时间与日期区间）、`calculator`（`BigDecimal` 精确计算与分组统计）、`export`（Markdown/CSV 表格与 `chart` 图表块生成，运行详情支持 CSV 一键下载）。
+- **完整 Trace、确定性 Eval 回归与多角色鉴权**
+  - 每轮对话与任务背后都是标准 `Run`，`runs` / `run_snapshots` / `run_events` 持久化模型决策、工具入参/出参、耗时和 Token 汇总。
+  - 内置确定性回归评测集（`eval_runs` / `eval_case_results`），支持任意运行「一键转为评测用例」、草稿回归测试与基线对比。
+  - 支持 `ADMIN` / `BUILDER` / `VIEWER` 三级 RBAC、`HttpOnly; SameSite=Lax` 会话、`VIEWER` 对话与运行记录隔离及关键操作审计日志。
+
+---
 
 ## 本机启动
 
@@ -9,36 +39,51 @@ cd D:\ai\agenthub
 pwsh -File .\start.ps1
 ```
 
-访问 <http://127.0.0.1:18180>。启动脚本使用 `D:\dev\apache-maven-3.9.16` 的 Maven、其中的 `conf\settings.xml` 和 `D:\dev\maven-repository`。静态页面打包进后端 JAR，本机启动只需要 JDK 和 Maven。
+启动后访问 <http://127.0.0.1:18180>。`start.ps1` 会自动加载 `deploy/application-local.yml`（如果存在；样例见 [deploy/application-local.example.yml](deploy/application-local.example.yml)）。
 
-默认使用 `data/catalog.mv.db` 保存配置、运行记录、Trace 事件、评测报告及用户/审计数据，执行临时目录在 `data/workspaces/`（单次运行结束后自动清理）。启动时会按顺序执行 `deploy/db/migration/V001__catalog.sql` 至 `V004__auth_and_audit.sql`；使用 PostgreSQL 时，先准备专用数据库与账号，再通过 `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD` 配置。
+Windows 本机 Maven 路径与参数：
+- JDK 21：`D:\dev\jdk21\jdk-21.0.12.1`
+- Maven：`D:\dev\apache-maven-3.9.16\bin\mvn.cmd`
+- 常用参数：`-B -ntp -s D:\dev\apache-maven-3.9.16\conf\settings.xml -Dmaven.repo.local=D:\dev\maven-repository`
+
+默认使用 `data/catalog.mv.db`（H2）保存配置、多轮对话、运行记录、Trace 事件、评测报告、加密凭据及用户/审计数据，单次运行临时目录位于 `data/workspaces/`（结束后自动清理）。启动时由 **Flyway** 自动执行 `deploy/db/migration/V001__catalog.sql` 至 `V007__subagents.sql`（启用 `baseline-on-migrate`，兼容历史库平滑升级）。
+
+切换 **PostgreSQL** 生产库时，先准备专用数据库与账号，再配置环境变量 `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD`。
+
+---
 
 ## 体验顺序
 
-1. 在**运行记录**直接运行预置的「生产报表助手」。离线模型采用固定的报表调用顺序，Harness 加载已发布技能，实际调用 JDBC 查询和 HTTP 预览工具。示例站号 `ST-001` 的演示产量为 128.50 吨。详情页通过 SSE 实时推送状态、流式文本与轨迹事件，支持随时「取消运行」，并可展开查看每一步模型决策与工具调用的入参、返回、耗时和 Token 汇总。
-2. 在**技能**编辑标准 `SKILL.md` 及附带文本文件（如 `queries/queries.yaml`、`queries/*.sql`），支持新建/编辑/移除文件和删除草稿或未被引用的发布版本；也可导入包含 `SKILL.md` 和附带文件的 ZIP。手动创建、ZIP 导入、模板或 AI 生成都先保存为草稿。
-3. 在**运行记录**选择草稿，使用所选 Agent 的演示能力进行测试。确认结果后发布技能版本。
-4. 在**智能体**创建 Agent，绑定已发布技能版本和允许调用的能力。执行时保存一份配置快照，后续修改草稿不会替换已发布的版本。已登记的能力和已创建的智能体都可以在列表里修改或删除；仍被智能体引用的能力不能删除。
-5. 在**评测**运行预置的「采油站产量基础回归集」，或从任意运行详情页点击「转为评测用例」沉淀回归集；支持对发布前草稿运行回归并对比历史基线的通过率、耗时与 Token 变化。
+> 说明：首次启动由 `DemoCatalog` 注入的「综合运营总控助手」「问数与图表分析助手」「生产报表助手」「产量查询助手（数据源版）」及对应能力/技能/回归集均属**演示测试数据**，并非平台内置能力。
 
-## 模型、能力与鉴权配置
+1. **对话（推荐入口）**：直接选择预置的 **「综合运营总控助手」**，点击推荐提问即可体验一次提问同时委派「问数与图表分析助手」+「生产报表助手」，实时流式输出并渲染原生 SVG 柱状/折线/饼图；也可切到「问数与图表分析助手」进行多轮追问。
+2. **运行记录**：在列表查看所有顶层运行（子专家运行自动收纳进父运行），点击进入详情页可展开每一步模型决策、工具入参/出参、耗时、Token 及委派子专家运行树，并支持「取消运行」与「转为评测用例」。
+3. **模型管理**：点击左下角「模型」入口，可保存多个 OpenAI 兼容或 DashScope 模型配置（支持直接加密保存 API Key 或引用环境变量）并随时切换全局默认模型。
+4. **智能体**：配置系统指令、路由职责说明（`description`）、绑定技能版本、能力授权、内置基础工具、**使用模型**与**可委派领域专家（子智能体）**。
+5. **技能与能力接入**：编辑 `SKILL.md` 及 `queries/` SQL 定义、通过 ZIP 导入技能包或登记新的 HTTP / 只读 JDBC / MCP 能力；在 **评测** 中运行「采油站产量基础回归集」验证版本或草稿变更。
 
-连接详情和凭据由启动环境提供，页面登记实际向 Agent 开放的能力。配置完成后重启。
+---
+
+## 配置项说明
+
+连接详情与凭据可通过启动环境变量注入（也可通过控制台模型管理/能力接入加密保存）。
 
 | 目的 | 启动环境变量 | 说明 |
 | --- | --- | --- |
-| OpenAI 兼容模型 | `AGENTHUB_MODEL_BASE_URL`（默认空）、`AGENTHUB_MODEL`（默认 `qwen-27b`）、`AGENTHUB_MODEL_COMPLETIONS_PATH`（默认 `/v1/chat/completions`）、`AGENTHUB_MODEL_API_KEY`（默认空） | 配置后优先于 DashScope，启用模型推理、Token 用量采集与 AI 技能草稿；未配置且无 DashScope Key 时使用离线演示模式 |
-| DashScope 模型 | `DASHSCOPE_API_KEY`、`AGENTHUB_MODEL` | 配置后启用模型推理与 AI 技能草稿 |
-| HTTP | `AGENTHUB_HTTP_ORIGIN`、可选 `AGENTHUB_HTTP_TOKEN`（部署默认来源） | 选外部连接后可直接填写服务地址、请求方法、鉴权方式、请求头、请求体模板和响应取值路径；连接信息留空则使用部署默认来源。路径、请求头和请求体里的 `{{参数名}}` 成为工具参数。鉴权凭据只填部署配置中的环境变量名（如 `ORDER_API_TOKEN`），实际值在启动环境中设置 |
-| 数据源（JDBC） | `AGENTHUB_QUERY_JDBC_URL`、`AGENTHUB_QUERY_JDBC_USER`、`AGENTHUB_QUERY_JDBC_PASSWORD`、可选 `AGENTHUB_QUERY_ADHOC`（默认 false）（部署默认数据源） | 操作固定为 `datasource`。可按能力填写 JDBC URL、用户名和密码引用名，留空则用部署默认数据源；演示来源使用内置库。可选填写自定义 SQL（单条 SELECT/WITH，`:param` 命名参数，每个参数声明 text / integer / number / date 类型），Agent 绑定后该 SQL 成为一个以能力标识命名的工具，另有 `db_list_tables`、`db_describe_table`，`db_query` 仅在开启 adhoc 时提供。请使用只读账号，PG 连接会强制只读事务 |
-| MCP | `AGENTHUB_MCP_ENDPOINT`、可选 `AGENTHUB_MCP_TOKEN`（部署默认服务） | 按官方规范使用 Streamable HTTP（协议细节由官方 SDK 实现）。可按能力填写服务地址和令牌引用名，留空则用部署默认服务。发现工具后选择一个工具登记，再绑定到指定 Agent |
-| 登录鉴权与审计 | `AGENTHUB_AUTH_ENABLED`（默认 `false`）、`AGENTHUB_ADMIN_USER`、`AGENTHUB_ADMIN_PASSWORD`（≥8 位）、`AGENTHUB_SESSION_HOURS`（默认 24）、`AGENTHUB_ALLOWED_ORIGINS` | 开启后启用多账号登录（`ADMIN` / `BUILDER` / `VIEWER`）、`HttpOnly; SameSite=Lax` Cookie 会话、`VIEWER` 运行记录隔离及操作审计日志；`ADMIN` 可在**系统管理**管理用户与审计记录 |
+| 数据库 | `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD` | 默认使用本地 H2 `data/catalog.mv.db`；配置后切换 PostgreSQL，由 Flyway 自动迁移 `V001`–`V007` |
+| OpenAI 兼容模型 | `AGENTHUB_MODEL_BASE_URL`（默认空）、`AGENTHUB_MODEL`（默认 `qwen-27b`）、`AGENTHUB_MODEL_COMPLETIONS_PATH`（默认 `/v1/chat/completions`）、`AGENTHUB_MODEL_API_KEY`（默认空） | 优先于 DashScope，启用 SSE 真流式推理、Token 用量采集与 AI 技能草稿；未配置且无 DashScope Key 时使用离线演示模式 |
+| DashScope 模型 | `DASHSCOPE_API_KEY`、`AGENTHUB_MODEL` | 配置后启用 DashScope 流式推理与 AI 技能草稿 |
+| HTTP | `AGENTHUB_HTTP_ORIGIN`、可选 `AGENTHUB_HTTP_TOKEN` | 登记能力时可自定义服务地址、方法、鉴权、请求头、请求体模板和响应路径；留空沿用部署默认来源。`{{参数名}}` 自动转为工具参数 |
+| 数据源（JDBC） | `AGENTHUB_QUERY_JDBC_URL`、`AGENTHUB_QUERY_JDBC_USER`、`AGENTHUB_QUERY_JDBC_PASSWORD`、可选 `AGENTHUB_QUERY_ADHOC`（默认 `false`）、`AGENTHUB_QUERY_POOL_MAX_SIZE`（默认 `6`）、`AGENTHUB_QUERY_POOL_MAX_COUNT`（默认 `16`） | 操作固定为 `datasource`。外部数据源自动启用 **HikariCP 只读连接池**并缓存复用、空闲回收；可选自定义只读 SQL（`:param` 命名参数）。PG 连接强制只读事务 |
+| MCP | `AGENTHUB_MCP_ENDPOINT`、可选 `AGENTHUB_MCP_TOKEN` | 按官方规范使用 Streamable HTTP。支持按能力填服务地址与令牌发现工具并登记，留空使用部署默认服务 |
+| 加密主密钥 | `AGENTHUB_SECRET_KEY`（可选） | 用于 AES-256-GCM 加密模型与能力凭据；未配置时自动在 `data/workspaces/.secret.key` 生成并复用 |
+| 登录鉴权与审计 | `AGENTHUB_AUTH_ENABLED`（默认 `false`）、`AGENTHUB_ADMIN_USER`、`AGENTHUB_ADMIN_PASSWORD`（≥8 位）、`AGENTHUB_SESSION_HOURS`（默认 `24`）、`AGENTHUB_ALLOWED_ORIGINS` | 开启后启用多账号登录、`HttpOnly; SameSite=Lax` 会话、`VIEWER` 对话与运行记录隔离及操作审计日志 |
 
-离线模式适合验证内置报表调用链，任意任务推理和外部能力联调需要配置模型及对应连接。测试草稿时仅注册已勾选的演示能力。技能包可附带脚本文件，首版保留其内容并关闭 Shell 执行。登记后的 MCP 工具在运行时按工具名放行，不逐次审批，因为它们都来自显式授权给智能体的能力。
+---
 
 ## 技能包里的查询定义
 
-数据库本身是一种能力单元（一个连接），查什么由技能决定。技能包用 ZIP 导入时可以带 `queries/` 目录：`queries.yaml` 声明查询与参数，每个查询一个 `.sql`（单条 SELECT/WITH，`:param` 命名参数）。
+数据库本身是一个能力单元（连接），查什么由技能包决定。技能包可在 `queries/` 目录下携带 `queries.yaml` 与对应的 `.sql` 文件（单条 `SELECT` / `WITH`，`:param` 命名参数）：
 
 ```yaml
 queries:
@@ -52,20 +97,35 @@ queries:
 ```
 
 ```sql
-SELECT id, report_name, report_type FROM dms_report_config WHERE report_name LIKE '%' || :keyword || '%' ORDER BY id LIMIT 20
+SELECT id, report_name, report_type
+FROM dms_report_config
+WHERE report_name LIKE '%' || :keyword || '%'
+ORDER BY id
+LIMIT 20
 ```
 
-保存草稿和发布时都会校验：清单与 SQL 的参数一致、SQL 只读且无分号及写操作关键字、查询名不与运行时工具冲突。Agent 绑定一个数据源能力后，每个查询就是一个工具，参数按清单校验并转成 JDBC 类型。预置的「产量查询助手（数据源版）」演示了完整链路；本地连接示例见 `deploy/application-local.example.yml`，复制为 `deploy/application-local.yml` 后 `start.ps1` 会自动加载。
+保存草稿与发布时都会校验参数一致性、`SqlGuard` 只读约束与工具名冲突。
 
-## 代码组织
+---
+
+## 模块与代码组织
 
 | 目录 | 职责 |
 | --- | --- |
-| `agenthub-server` | Spring Boot 启动。业务包包含 `agent`（定义和绑定）、`plugin`（登记、连接与工具装配：`connections` 下每种能力单元一个连接类，`ToolAssembler` 把授权能力与技能版本组装成工具）、`skill`（草稿、摘要、`queries/` 在线编辑、发布与删除引用校验）、`execution`（排队、取消、SSE 实时流 `RunStreamHub`、快照、分页、`RunStore` 存储拆分及追加式 Trace 事件）、`eval`（确定性回归集、断言判定与基线对比）、`security`（本地 Origin 校验、登录会话、RBAC 与操作审计）。`credential` 从启动配置读取凭据，`storage` 提供 `Catalog` JSON 读写，`config` 完成组件装配。 |
-| `agenthub-runtime` | `api` 定义 `RunSpec`、`RunEvent`、`RunResult` 和草稿生成接口。`agentscope` 组装并执行 Harness、解析模型 `usage`、对 Trace 做脱敏与截断，`skill` 处理技能包与运行工作目录自动清理（`skill.query` 解析并校验查询定义），`source` 定义数据源的安全只读查询方式，`policy` 定义试跑和执行限额。`tool` 下的 `ReadOnlyTool` 是多参数只读基座，`query`、`http`、`jdbc`、`mcp` 分别装配相应工具。 |
-| `agenthub-web` | 控制台页面，无构建步骤、无外部依赖，随 Server 打包，浏览器通过同源 API 访问后端。`index.html` 是壳，`style.css` 是设计令牌与组件样式，`js/app.js` 负责哈希路由、登录态和权限判断，`js/ui.js` 提供元素构建、抽屉、对话框、提示和 Markdown 渲染，`js/views` 下每个业务视图一个模块。 |
-| `deploy` | 启动脚本、`application-local.example.yml` 配置样例和 `db/migration/V001`–`V004` 数据库初始化脚本。 |
+| `agenthub-server` | Spring Boot 启动与 HTTP API。业务包包括 `agent`（智能体定义、模型绑定与子专家 DAG 防环校验）、`plugin`（能力登记、HikariCP/HTTP/MCP 连接、`BuiltinToolCatalog` 与 `ToolAssembler` 工具/委派装配）、`skill`（草稿、`queries/` 在线编辑、发布与引用校验）、`execution`（排队、父子 `Run` 引擎、级联取消、SSE 实时流 `RunStreamHub`、多轮对话 `ConversationService` 与 `RunStore`）、`eval`（确定性回归集与基线对比）、`security`（Origin 校验、登录会话、RBAC 与操作审计）、`credential`（`SecretVault` 与环境凭据）、`storage`（`Catalog`）及 `config`（装配入口与演示数据）。 |
+| `agenthub-runtime` | `api`（`RunSpec`、`ConversationTurn`、`ModelConfig`、`RunEvent`、`RunResult`）、`agentscope`（Harness 生命周期、OpenAI 兼容 SSE 流式模型、DashScope 流式模型、Trace 脱敏截断与离线演示模型）、`skill`（技能包解析与 `SqlGuard`）、`source`（只读数据源接口）、`policy`（执行、试跑与多 Agent 委派限额）、`tool`（`ReadOnlyTool`、`DelegateTool`、`builtin` 内置工具、`query` / `http` / `jdbc` / `mcp` 适配器）。 |
+| `agenthub-web` | 无构建步骤、无外部依赖的原生前端，随 Server 打包。含 `index.html`、`style.css`、`js/app.js`（路由/权限/模型管理/侧栏收起）、`js/ui.js`（组件与 Markdown）、`js/chart.js`（原生 SVG 图表）及 `js/views/`（`chat.js`、`runs.js`、`evals.js`、`skills.js`、`agents.js`、`capabilities.js`、`auth.js`）。 |
+| `deploy` | 本地配置样例 [application-local.example.yml](deploy/application-local.example.yml) 与 `db/migration/V001`–`V007` Flyway 迁移脚本。 |
 
-依赖方向为 Server → Runtime，Server 也将 Web 静态资源打入应用 JAR。运行状态、配置快照与 Trace 事件分别持久化到 `runs`、`run_snapshots`、`run_events`。服务重启时，尚未完成的运行和评测任务标记为中断，可手动重新发起。
+依赖方向严格为 `Server → Runtime`，架构边界由 `ArchitectureTest`（基于 `jdeps`）强校验。详情见 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [AGENTS.md](AGENTS.md)。
 
-架构与扩展约定见 [ARCHITECTURE.md](ARCHITECTURE.md)。`mvn verify` 会验证模块依赖、技能包、SQL 只读守卫、HTTP/MCP 适配器、完整 Trace 采集、发布版本、草稿试跑、Eval 回归与鉴权隔离的端到端流程。状态接口为 `GET /api/health`。
+---
+
+## 构建与验证
+
+```powershell
+# 仓库根目录执行（Windows 加上上方 D 盘 Maven 参数）
+mvn clean verify
+```
+
+`mvn clean verify` 会打包前端静态资源并运行全部单测、契约测试与架构边界测试（包括流式 SSE、多轮对话、多 Agent 并发委派与模型分层、Flyway `V001`–`V007`、HikariCP 连接池、凭据加密、内置工具、问数图表、Eval 回归及 RBAC 隔离）。健康检查接口：`GET /api/health`。

@@ -1,5 +1,6 @@
 package io.agenthub.runtime.agentscope;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.message.ContentBlock;
@@ -14,23 +15,33 @@ import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agenthub.runtime.policy.RunPolicy;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 
 /**
- * OpenAI 兼容的对话模型，走 {@code POST /v1/chat/completions}，适用于 vLLM 等自部署服务。
+ * OpenAI 兼容的对话模型，走 {@code POST /v1/chat/completions}（优先 SSE 流式），适用于 vLLM 等自部署服务。
+ * 若服务端不支持 {@code stream_options} 则自动去掉该参数重试一次；若返回非流式 JSON 则回退为整包解析。
  */
 public final class OpenAiCompatibleModel implements Model {
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
     private final ObjectMapper json = new ObjectMapper();
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final URI endpoint;
@@ -53,39 +64,175 @@ public final class OpenAiCompatibleModel implements Model {
 
     @Override
     public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
-        return Flux.just(complete(messages, tools));
+        return Flux.create(sink -> executeStream(messages, tools, sink));
     }
 
-    private ChatResponse complete(List<Msg> messages, List<ToolSchema> tools) {
+    private void executeStream(List<Msg> messages, List<ToolSchema> tools, FluxSink<ChatResponse> sink) {
+        long startNanos = System.nanoTime();
+        var bodyRef = new AtomicReference<InputStream>();
+        sink.onCancel(() -> closeQuietly(bodyRef.getAndSet(null)));
+        try {
+            HttpResponse<InputStream> response = send(messages, tools, true);
+            if ((response.statusCode() == 400 || response.statusCode() == 422)) {
+                String errBody = readSnippet(response.body(), 2000);
+                if (errBody.toLowerCase(Locale.ROOT).contains("stream_options")) {
+                    response = send(messages, tools, false);
+                } else {
+                    sink.error(statusError(response.statusCode(), errBody));
+                    return;
+                }
+            }
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                String errBody = readSnippet(response.body(), 300);
+                sink.error(statusError(response.statusCode(), errBody));
+                return;
+            }
+            InputStream stream = response.body();
+            bodyRef.set(stream);
+            String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
+            try (stream) {
+                if (contentType.contains("text/event-stream")) {
+                    readSse(stream, startNanos, sink);
+                } else {
+                    String raw = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                    double elapsedSeconds = elapsedSeconds(startNanos);
+                    if (!sink.isCancelled()) {
+                        sink.next(parse(json.readTree(raw), elapsedSeconds));
+                        sink.complete();
+                    }
+                }
+            } finally {
+                bodyRef.compareAndSet(stream, null);
+            }
+        } catch (IOException e) {
+            if (sink.isCancelled()) return;
+            sink.error(new IllegalStateException("模型服务连接失败：" + endpoint.getHost(), e));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (!sink.isCancelled()) {
+                sink.error(new IllegalStateException("模型调用被中断", e));
+            }
+        } catch (RuntimeException e) {
+            if (!sink.isCancelled()) {
+                sink.error(e);
+            }
+        }
+    }
+
+    private HttpResponse<InputStream> send(List<Msg> messages, List<ToolSchema> tools, boolean includeUsage)
+            throws IOException, InterruptedException {
         var body = new LinkedHashMap<String, Object>();
         body.put("model", modelName);
         body.put("messages", openAiMessages(messages));
+        body.put("stream", true);
+        if (includeUsage) {
+            body.put("stream_options", Map.of("include_usage", true));
+        }
         if (tools != null && !tools.isEmpty()) body.put("tools", openAiTools(tools));
-        long startNanos = System.nanoTime();
-        HttpResponse<String> response;
-        try {
-            var request = HttpRequest.newBuilder(endpoint).timeout(RunPolicy.RUN_TIMEOUT)
-                    .header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + apiKey)
-                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body), java.nio.charset.StandardCharsets.UTF_8))
-                    .build();
-            response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        } catch (IOException e) {
-            throw new IllegalStateException("模型服务连接失败：" + endpoint.getHost(), e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("模型调用被中断", e);
+        var request = HttpRequest.newBuilder(endpoint).timeout(RunPolicy.RUN_TIMEOUT)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream, application/json")
+                .header("Authorization", "Bearer " + apiKey)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body), StandardCharsets.UTF_8))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+    }
+
+    private void readSse(InputStream stream, long startNanos, FluxSink<ChatResponse> sink) throws IOException {
+        var reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8));
+        String responseId = UUID.randomUUID().toString();
+        String finishReason = null;
+        ChatUsage latestUsage = null;
+        boolean emittedText = false;
+        var toolCalls = new LinkedHashMap<Integer, ToolCallBuffer>();
+        int lastToolIndex = -1;
+
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (sink.isCancelled() || Thread.currentThread().isInterrupted()) return;
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith(":") || !trimmed.startsWith("data:")) continue;
+            String data = trimmed.substring(5).strip();
+            if (data.isEmpty()) continue;
+            if ("[DONE]".equals(data)) break;
+
+            JsonNode root = json.readTree(data);
+            if (root.hasNonNull("id")) {
+                responseId = root.path("id").asText(responseId);
+            }
+            ChatUsage chunkUsage = parseUsage(root.path("usage"), elapsedSeconds(startNanos));
+            if (chunkUsage != null) {
+                latestUsage = chunkUsage;
+            }
+            JsonNode choices = root.path("choices");
+            if (!choices.isArray() || choices.isEmpty()) continue;
+            JsonNode choice = choices.get(0);
+            if (choice.hasNonNull("finish_reason")) {
+                String reason = choice.path("finish_reason").asText("");
+                if (!reason.isBlank()) finishReason = reason;
+            }
+            JsonNode delta = choice.path("delta");
+            if (delta.isMissingNode() || delta.isNull()) continue;
+
+            if (delta.hasNonNull("content")) {
+                String text = delta.path("content").asText("");
+                if (!text.isEmpty()) {
+                    emittedText = true;
+                    sink.next(ChatResponse.builder()
+                            .id(responseId)
+                            .content(List.of(TextBlock.builder().text(text).build()))
+                            .build());
+                }
+            }
+
+            JsonNode deltaCalls = delta.path("tool_calls");
+            if (deltaCalls.isArray() && !deltaCalls.isEmpty()) {
+                for (JsonNode call : deltaCalls) {
+                    int index;
+                    if (call.has("index") && call.get("index").canConvertToInt()) {
+                        index = call.get("index").asInt();
+                    } else if (call.hasNonNull("id") || lastToolIndex < 0) {
+                        index = lastToolIndex + 1;
+                    } else {
+                        index = lastToolIndex;
+                    }
+                    lastToolIndex = Math.max(lastToolIndex, index);
+                    ToolCallBuffer buffer = toolCalls.computeIfAbsent(index, k -> new ToolCallBuffer());
+                    if (call.hasNonNull("id")) {
+                        String id = call.path("id").asText("");
+                        if (!id.isEmpty()) buffer.id = id;
+                    }
+                    JsonNode fn = call.path("function");
+                    if (fn.isObject()) {
+                        if (fn.hasNonNull("name")) {
+                            buffer.name.append(fn.path("name").asText(""));
+                        }
+                        if (fn.hasNonNull("arguments")) {
+                            buffer.arguments.append(fn.path("arguments").asText(""));
+                        }
+                    }
+                }
+            }
         }
-        double elapsedSeconds = Math.max(0.0, (System.nanoTime() - startNanos) / 1_000_000_000.0);
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new IllegalStateException("模型服务返回 " + response.statusCode()
-                    + "：" + response.body().replaceAll("\\s+", " ").substring(0, Math.min(300, response.body().length())));
+
+        if (sink.isCancelled()) return;
+        ChatResponse.Builder finalBuilder = ChatResponse.builder().id(responseId);
+        if (!toolCalls.isEmpty()) {
+            List<ContentBlock> blocks = new ArrayList<>(toolCalls.size());
+            for (ToolCallBuffer buffer : toolCalls.values()) {
+                String id = (buffer.id == null || buffer.id.isBlank()) ? UUID.randomUUID().toString() : buffer.id;
+                String name = buffer.name.toString();
+                Map<String, Object> input = readArguments(buffer.arguments.toString());
+                blocks.add(new ToolUseBlock(id, name, input));
+            }
+            finalBuilder.content(blocks).finishReason(finishReason != null ? finishReason : "tool_calls");
+        } else {
+            finalBuilder.content(emittedText ? List.of() : List.of(TextBlock.builder().text("").build()))
+                    .finishReason(finishReason != null ? finishReason : "stop");
         }
-        try {
-            return parse(json.readTree(response.body()), elapsedSeconds);
-        } catch (IOException e) {
-            throw new IllegalStateException("模型响应无法解析", e);
-        }
+        if (latestUsage != null) finalBuilder.usage(latestUsage);
+        sink.next(finalBuilder.build());
+        sink.complete();
     }
 
     private ChatResponse parse(JsonNode root, double elapsedSeconds) {
@@ -112,6 +259,34 @@ public final class OpenAiCompatibleModel implements Model {
         return builder.build();
     }
 
+    private static IllegalStateException statusError(int statusCode, String body) {
+        String compact = (body == null ? "" : body).replaceAll("\\s+", " ");
+        return new IllegalStateException("模型服务返回 " + statusCode
+                + "：" + compact.substring(0, Math.min(300, compact.length())));
+    }
+
+    private static String readSnippet(InputStream stream, int maxChars) throws IOException {
+        if (stream == null) return "";
+        try (stream) {
+            byte[] bytes = stream.readAllBytes();
+            String text = new String(bytes, StandardCharsets.UTF_8);
+            return text.length() > maxChars ? text.substring(0, maxChars) : text;
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        if (stream == null) return;
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // 取消流式响应时忽略关闭异常。
+        }
+    }
+
+    private static double elapsedSeconds(long startNanos) {
+        return Math.max(0.0, (System.nanoTime() - startNanos) / 1_000_000_000.0);
+    }
+
     private static ChatUsage parseUsage(JsonNode usage, double elapsedSeconds) {
         if (usage == null || !usage.isObject()) return null;
         if (!usage.has("prompt_tokens") && !usage.has("completion_tokens") && !usage.has("total_tokens")) {
@@ -126,8 +301,7 @@ public final class OpenAiCompatibleModel implements Model {
 
     private Map<String, Object> readArguments(String arguments) {
         try {
-            return json.readValue(arguments.isBlank() ? "{}" : arguments,
-                    new com.fasterxml.jackson.core.type.TypeReference<Map<String, Object>>() {});
+            return json.readValue(arguments == null || arguments.isBlank() ? "{}" : arguments, MAP_TYPE);
         } catch (IOException e) {
             throw new IllegalStateException("模型工具参数无法解析", e);
         }
@@ -203,5 +377,11 @@ public final class OpenAiCompatibleModel implements Model {
         } catch (IOException e) {
             throw new IllegalStateException("模型请求无法组装", e);
         }
+    }
+
+    private static final class ToolCallBuffer {
+        String id;
+        final StringBuilder name = new StringBuilder();
+        final StringBuilder arguments = new StringBuilder();
     }
 }

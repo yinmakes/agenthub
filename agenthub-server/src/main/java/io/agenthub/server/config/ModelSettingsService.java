@@ -1,6 +1,8 @@
 package io.agenthub.server.config;
 
 import io.agenthub.runtime.agentscope.AgentScopeModels;
+import io.agenthub.runtime.api.ModelConfig;
+import io.agenthub.server.agent.AgentService;
 import io.agenthub.server.credential.RuntimeCredentials;
 import io.agenthub.server.credential.SecretVault;
 import io.agenthub.server.storage.Catalog;
@@ -9,6 +11,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Service;
@@ -62,15 +65,17 @@ public class ModelSettingsService implements ApplicationRunner {
     private final AgentScopeModels models;
     private final Catalog catalog;
     private final SecretVault secretVault;
+    private final ObjectProvider<AgentService> agents;
     private volatile Settings override;
     private volatile String activeProfileId;
 
     ModelSettingsService(RuntimeCredentials credentials, AgentScopeModels models,
-                         Catalog catalog, SecretVault secretVault) {
+                         Catalog catalog, SecretVault secretVault, ObjectProvider<AgentService> agents) {
         this.credentials = credentials;
         this.models = models;
         this.catalog = catalog;
         this.secretVault = secretVault;
+        this.agents = agents;
     }
 
     @Override
@@ -161,12 +166,37 @@ public class ModelSettingsService implements ApplicationRunner {
         return updated;
     }
 
-    /** 删除已保存的模型配置；若删除的正是当前生效模型，则回退到部署默认配置。 */
+    public boolean existsProfile(String id) {
+        if (id == null || id.isBlank()) return false;
+        String stripped = id.strip();
+        return DEMO_ID.equals(stripped) || catalog.find(PROFILES, stripped).isPresent();
+    }
+
+    /** 为单次运行解析智能体指定的模型配置；为空时返回 null 表示沿用全局默认模型。 */
+    public ModelConfig resolveForRun(String profileId) {
+        if (profileId == null || profileId.isBlank()) return null;
+        String id = profileId.strip();
+        if (DEMO_ID.equals(id)) return ModelConfig.demo();
+        ModelProfile profile = catalog.require(PROFILES, id);
+        String resolvedKey = resolveProfileKey(profile);
+        if ("DASHSCOPE".equals(profile.mode())) {
+            return new ModelConfig("DASHSCOPE", profile.modelName(), resolvedKey, "", "", "");
+        }
+        String path = blankToEmpty(profile.completionsPath()).strip();
+        if (path.isBlank()) path = credentials.modelCompletionsPath();
+        return new ModelConfig("OPENAI", profile.modelName(), "", profile.baseUrl(), path, resolvedKey);
+    }
+
+    /** 删除已保存的模型配置；若仍被智能体指定则拒绝；若为当前全局默认模型则回退到部署默认配置。 */
     public synchronized void deleteProfile(String id) {
         if (DEPLOYED_ID.equals(id) || DEMO_ID.equals(id)) {
             throw new IllegalArgumentException("内置选项不能删除");
         }
         catalog.require(PROFILES, id);
+        List<String> users = agents.getObject().referencingModel(id);
+        if (!users.isEmpty()) {
+            throw new IllegalArgumentException("该模型配置仍被智能体「" + String.join("」「", users) + "」指定，请先修改智能体模型设置后再删除");
+        }
         catalog.delete(PROFILES, id);
         secretVault.delete(SECRET_PREFIX + id);
         if (id.equals(activeProfileId)) {
@@ -203,14 +233,18 @@ public class ModelSettingsService implements ApplicationRunner {
             return status();
         }
         ModelProfile profile = catalog.require(PROFILES, id);
-        String resolvedKey = profile.hasSecret()
-                ? secretVault.get(SECRET_PREFIX + profile.id())
-                        .orElseThrow(() -> new IllegalStateException("已保存的 API Key 不存在，请重新编辑该模型并输入 API Key"))
-                : resolveProfileKeyByRef(profile.mode(), profile.credentialRef());
+        String resolvedKey = resolveProfileKey(profile);
         applyWithResolvedKey(profile, resolvedKey);
         activeProfileId = profile.id();
         if (persist) saveActive(profile.id());
         return status();
+    }
+
+    private String resolveProfileKey(ModelProfile profile) {
+        return profile.hasSecret()
+                ? secretVault.get(SECRET_PREFIX + profile.id())
+                        .orElseThrow(() -> new IllegalStateException("已保存的 API Key 不存在，请重新编辑该模型并输入 API Key"))
+                : resolveProfileKeyByRef(profile.mode(), profile.credentialRef());
     }
 
     /** 应用一次临时运行时切换：清除已保存项选中状态，保持与旧接口兼容。 */

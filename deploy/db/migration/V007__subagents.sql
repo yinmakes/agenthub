@@ -1,0 +1,3 @@
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS parent_run_id VARCHAR(120);
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS depth INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_runs_parent ON runs (parent_run_id, created_epoch_ms ASC);

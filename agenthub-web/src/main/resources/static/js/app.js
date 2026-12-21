@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { h, icon, closeOverlay, loading, alert, drawer, field, input, tag, toast } from './ui.js';
 import { RunsList, RunDetail, openRunDrawer } from './views/runs.js';
+import { ChatWorkbench } from './views/chat.js';
 import { SkillsList, SkillDetail } from './views/skills.js';
 import { AgentsList, AgentDetail } from './views/agents.js';
 import { Capabilities } from './views/capabilities.js';
@@ -9,6 +10,8 @@ import { EvalsList, EvalRunDetail } from './views/evals.js';
 import { renderLogin, AdminView } from './views/auth.js';
 
 const ROUTES = [
+  { pattern: /^\/chat$/, nav: '/chat', title: '对话', subtitle: '与智能体进行多轮交互式问答，支持实时流式输出与图表展示', view: ChatWorkbench },
+  { pattern: /^\/chat\/([^/]+)$/, nav: '/chat', title: '对话', subtitle: '与智能体进行多轮交互式问答，支持实时流式输出与图表展示', view: ChatWorkbench },
   { pattern: /^\/runs$/, nav: '/runs', title: '运行记录', subtitle: '发起任务，查看智能体的执行轨迹与输出', view: RunsList },
   { pattern: /^\/runs\/([^/]+)$/, nav: '/runs', title: '运行详情', view: RunDetail },
   { pattern: /^\/evals$/, nav: '/evals', title: '评测', subtitle: '用确定性断言集回归验证技能版本、草稿与模型切换', view: EvalsList },
@@ -21,7 +24,7 @@ const ROUTES = [
   { pattern: /^\/admin$/, nav: '/admin', title: '系统管理', subtitle: '管理团队成员、角色权限与操作审计日志', view: AdminView },
 ];
 const LEGACY = { run: '/runs', skills: '/skills', agents: '/agents', capabilities: '/capabilities' };
-const NAV_ICON = { '/runs': 'runs', '/evals': 'evals', '/skills': 'skills', '/agents': 'agents', '/capabilities': 'plug', '/admin': 'shield' };
+const NAV_ICON = { '/chat': 'chat', '/runs': 'runs', '/evals': 'evals', '/skills': 'skills', '/agents': 'agents', '/capabilities': 'plug', '/admin': 'shield' };
 
 const shell = document.querySelector('.shell');
 const authRoot = document.getElementById('auth-root');
@@ -56,7 +59,7 @@ const ctx = {
 
 function currentPath() {
   let path = location.hash.replace(/^#/, '').replace(/^\//, '');
-  if (!path) return '/runs';
+  if (!path) return '/chat';
   if (LEGACY[path]) return LEGACY[path];
   return '/' + path;
 }
@@ -75,9 +78,9 @@ async function render() {
   shell.hidden = false;
   authRoot.hidden = true;
   const path = currentPath();
-  if (path === '/login') { location.hash = '#/runs'; return; }
+  if (path === '/login') { location.hash = '#/chat'; return; }
   const route = ROUTES.map(item => [item, item.pattern.exec(path)]).find(([, match]) => match);
-  if (!route) { location.hash = '#/runs'; return; }
+  if (!route) { location.hash = '#/chat'; return; }
   const [definition, match] = route;
   ctx.setTitle(definition.title, definition.subtitle ?? '');
   actions.replaceChildren();
@@ -427,7 +430,7 @@ async function openModelSettings(ctx) {
   renderList();
   drawer({
     title: '模型管理',
-    description: '保存常用的大模型配置，随时一键切换；切换结果自动持久化。',
+    description: '管理全局默认模型与已保存的模型列表；各智能体也可在编辑时单独指定其中某个模型。',
     content: root,
     hideFooter: true,
     onSubmit: async () => {},
@@ -443,12 +446,6 @@ function paintSystem(data) {
     ? `当前使用：${label}（点击管理已保存的模型配置）`
     : (data.mode === 'DEMO' ? '部署默认：离线演示模型（点击管理或新增模型配置）' : `部署默认：${data.model}（${data.mode === 'OPENAI' ? 'OpenAI 兼容' : 'DashScope'}）`);
   document.getElementById('sys-model-dot').dataset.tone = data.mode === 'DEMO' ? 'warn' : 'ok';
-  const sources = data.externalSources ?? {};
-  document.getElementById('sys-connections').replaceChildren(...['HTTP', 'JDBC', 'MCP'].map(kind => {
-    const key = kind.toLowerCase();
-    return h('span', { class: 'conn', 'data-tone': sources[key] ? 'ok' : '', title: sources[key] ? `${kind} 外部连接已配置` : `${kind} 外部连接未配置` },
-      h('span', { class: 'dot', 'data-tone': sources[key] ? 'ok' : '' }), kind);
-  }));
 }
 
 function showLogin() {
@@ -460,7 +457,7 @@ function showLogin() {
     store.data = null;
     shell.hidden = false;
     authRoot.hidden = true;
-    location.hash = '#/runs';
+    location.hash = '#/chat';
     render();
   });
 }
@@ -480,6 +477,25 @@ function paintAuth(status) {
 }
 
 for (const link of document.querySelectorAll('.nav a')) link.prepend(icon(NAV_ICON[link.dataset.route]));
+
+const SIDEBAR_COLLAPSED_KEY = 'agenthub.sidebar.collapsed';
+const sidebarToggle = document.getElementById('sidebar-toggle');
+if (sidebarToggle) {
+  sidebarToggle.append(icon('panelLeft', 17));
+  const applySidebarState = collapsed => {
+    shell.dataset.sidebarCollapsed = collapsed ? 'true' : 'false';
+    sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+    sidebarToggle.title = collapsed ? '展开左侧菜单' : '收起左侧菜单';
+  };
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true'; } catch { /* 隐私模式下默认展开 */ }
+  applySidebarState(collapsed);
+  sidebarToggle.addEventListener('click', () => {
+    collapsed = !collapsed;
+    applySidebarState(collapsed);
+    try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed)); } catch { /* 忽略 */ }
+  });
+}
 document.getElementById('sys-model-row').addEventListener('click', () => {
   if (!ctx.can('admin')) {
     toast('仅管理员可切换模型配置', 'error');
@@ -507,5 +523,5 @@ window.addEventListener('hashchange', render);
   } catch { /* 若后端不可达，交给后续 render 显示错误 */ }
   if (authState.enabled && !authState.authenticated) showLogin();
   else if (location.hash) render();
-  else location.replace('#/runs');
+  else location.replace('#/chat');
 })();

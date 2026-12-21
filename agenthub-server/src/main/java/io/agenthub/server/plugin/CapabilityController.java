@@ -1,6 +1,7 @@
 package io.agenthub.server.plugin;
 
 import io.agenthub.server.plugin.CapabilityService.Capability;
+import io.agenthub.server.plugin.CapabilityService.CapabilityRequest;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -15,17 +16,25 @@ class CapabilityController {
         this.capabilities = capabilities;
     }
 
-    /** 发现 MCP 工具。{@code endpoint} 与 {@code credentialRef} 来自登记表单，为空时使用部署默认服务。 */
+    record McpDiscoverRequest(String id, String endpoint, String credentialRef, String secret) {}
+
+    /** 发现 MCP 工具（兼容旧 GET 调用）。 */
     @GetMapping("/capabilities/mcp-tools")
     List<String> mcpTools(@RequestParam(required = false) String endpoint,
                           @RequestParam(required = false) String credentialRef) {
         return capabilities.discoverMcp(endpoint, credentialRef);
     }
 
+    /** 发现 MCP 工具（POST，避免明文令牌出现在 URL 查询串中）。 */
+    @PostMapping("/capabilities/mcp-tools")
+    List<String> discoverMcp(@RequestBody McpDiscoverRequest request) {
+        return capabilities.discoverMcp(request.id(), request.endpoint(), request.credentialRef(), request.secret());
+    }
+
     /** 测试连接：按表单当前内容校验并实际连一次，不保存记录。 */
     @PostMapping("/capabilities/check")
-    Map<String, Object> check(@RequestBody Capability capability) {
-        var result = capabilities.check(capability);
+    Map<String, Object> check(@RequestBody CapabilityRequest request) {
+        var result = capabilities.check(request);
         return Map.of("message", result.message(), "warning", result.warning());
     }
 
@@ -36,12 +45,12 @@ class CapabilityController {
 
     @PostMapping("/capabilities")
     @ResponseStatus(HttpStatus.CREATED)
-    Capability capability(@RequestBody Capability capability) { return capabilities.register(capability); }
+    Capability capability(@RequestBody CapabilityRequest request) { return capabilities.register(request); }
 
     /** 修改已登记的能力：标识、类型和来源不变，其余内容重新校验后覆盖。 */
     @PutMapping("/capabilities/{id}")
-    Capability update(@PathVariable String id, @RequestBody Capability capability) {
-        return capabilities.update(id, capability);
+    Capability update(@PathVariable String id, @RequestBody CapabilityRequest request) {
+        return capabilities.update(id, request);
     }
 
     /** 删除能力。仍被智能体引用时拒绝，先解除绑定再删。 */

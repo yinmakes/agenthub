@@ -137,6 +137,7 @@ export async function RunDetail(el, ctx, [id]) {
   const meta = h('dl', { class: 'meta' });
   const detailActions = h('div', { class: 'detail-actions' });
   const output = h('div', { class: 'output-body' });
+  const childSection = h('section', { class: 'card', hidden: true });
   const trace = h('ol', { class: 'timeline' });
   const traceCount = h('span', { class: 'count' });
   let streamReplyId = null;
@@ -160,6 +161,13 @@ export async function RunDetail(el, ctx, [id]) {
     const tokenText = current.totalTokens !== null && current.totalTokens !== undefined
       ? `${formatTokens(current.totalTokens)}（入 ${formatTokens(current.inputTokens)} / 出 ${formatTokens(current.outputTokens)}）`
       : '—';
+    if (current.parentRunId) {
+      metaItems.push(metaItem('所属父运行', h('a', { href: '#/runs/' + encodeURIComponent(current.parentRunId) },
+        `返回父运行（${SHORT(current.parentRunId)}）`)));
+    }
+    if (current.childRuns?.length) {
+      metaItems.push(metaItem('委派专家', `${current.childRuns.length} 次子运行`));
+    }
     metaItems.push(
       metaItem('模型', current.model ?? '—'),
       metaItem('总耗时', h('span', { class: 'mono' }, formatDuration(current.durationMs))),
@@ -202,21 +210,67 @@ export async function RunDetail(el, ctx, [id]) {
         current.trace.length ? '工具已返回，等待模型继续处理…' : '模型正在处理任务…'));
     } else if (!current.error) output.append(h('div', { class: 'muted' }, '本次运行没有输出。'));
 
+    const childRuns = current.childRuns ?? [];
+    childSection.hidden = childRuns.length === 0;
+    if (childRuns.length) {
+      childSection.replaceChildren(
+        h('div', { class: 'card-head' },
+          h('div', { class: 'card-title' }, '委派子专家运行', h('span', { class: 'count' }, `${childRuns.length} 次`))),
+        h('div', { class: 'card-body flush' },
+          h('div', { class: 'child-runs-list' }, childRuns.map(child => h('a', {
+            class: 'child-run-row',
+            href: '#/runs/' + encodeURIComponent(child.id),
+          },
+          h('div', { class: 'child-run-main' },
+            h('div', { class: 'child-run-title' },
+              tag('专家', 'info'),
+              h('strong', {}, child.agentName || child.agentId || '子智能体'),
+              child.model ? h('span', { class: 'muted mono', style: { fontSize: '12px' } }, child.model) : null),
+            h('div', { class: 'child-run-task truncate', title: child.task }, child.task)),
+          h('div', { class: 'child-run-meta mono' },
+            h('span', { class: 'muted' }, formatDuration(child.durationMs)),
+            child.totalTokens !== null && child.totalTokens !== undefined
+              ? h('span', { class: 'muted' }, `${formatTokens(child.totalTokens)} tok`)
+              : null,
+            badge(child.status)))))));
+    }
+
     traceCount.textContent = `${current.trace.length} 步`;
     trace.replaceChildren(...current.trace.map(renderTraceStep));
     if (!current.trace.length) trace.append(h('li', { class: 'trace-empty' }, '尚未产生执行轨迹'));
   }
 
-  function traceBlock(label, text) {
+  function downloadCsv(text, filename) {
+    const blob = new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = h('a', { href: url, download: filename });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('已开始下载 CSV');
+  }
+
+  function isCsvOutput(event) {
+    if (event.tool !== 'util_format_table' || !event.output) return false;
+    if (/"format"\s*:\s*"csv"/i.test(event.input ?? '')) return true;
+    const trimmed = event.output.trimStart();
+    return event.output.includes(',') && event.output.includes('\n') && !trimmed.startsWith('|');
+  }
+
+  function traceBlock(label, text, { csvName } = {}) {
     return h('div', { class: 'trace-block' },
       h('div', { class: 'trace-block-head' },
         h('span', {}, label),
-        h('button', { type: 'button', class: 'trace-copy', onclick: event => { event.stopPropagation(); copyText(text, `${label}已复制`); } }, icon('copy', 12), '复制')),
+        h('div', { class: 'trace-block-actions' },
+          csvName ? h('button', { type: 'button', class: 'trace-copy', onclick: event => { event.stopPropagation(); downloadCsv(text, csvName); } }, icon('fileText', 12), '下载 CSV') : null,
+          h('button', { type: 'button', class: 'trace-copy', onclick: event => { event.stopPropagation(); copyText(text, `${label}已复制`); } }, icon('copy', 12), '复制'))),
       h('pre', { class: 'trace-code mono' }, text));
   }
 
   function renderTraceStep(event) {
     const isModel = event.kind === 'MODEL';
+    const isDelegate = !isModel && typeof event.tool === 'string' && event.tool.startsWith('delegate_');
     const tone = statusTone(event.status);
     const hasDetail = Boolean(event.input || event.output || event.totalTokens !== null && event.totalTokens !== undefined || event.truncated);
     const metaParts = [];
@@ -225,10 +279,10 @@ export async function RunDetail(el, ctx, [id]) {
       metaParts.push(`${formatTokens(event.totalTokens)} tok`);
     }
     const header = h('div', { class: 'step-main' },
-      h('span', { class: 'step-icon' }, icon(isModel ? 'sparkles' : (TRACE_ICON[tone] ?? 'info'), 13)),
+      h('span', { class: 'step-icon' }, icon(isModel ? 'sparkles' : (isDelegate ? 'agents' : (TRACE_ICON[tone] ?? 'info')), 13)),
       h('div', { class: 'step-info' },
         h('div', { class: 'step-title-row' },
-          tag(isModel ? '模型' : '工具', isModel ? 'info' : 'neutral'),
+          tag(isModel ? '模型' : (isDelegate ? '专家' : '工具'), (isModel || isDelegate) ? 'info' : 'neutral'),
           h('span', { class: 'step-name mono' }, event.tool)),
         metaParts.length > 0 && h('div', { class: 'step-meta mono' }, metaParts.join(' · '))),
       h('span', { class: 'step-status' }, statusText(event.status)));
@@ -240,7 +294,10 @@ export async function RunDetail(el, ctx, [id]) {
         `Token：输入 ${formatTokens(event.inputTokens)} · 输出 ${formatTokens(event.outputTokens)} · 合计 ${formatTokens(event.totalTokens)}`));
     }
     if (event.input) body.append(traceBlock('输入参数', event.input));
-    if (event.output) body.append(traceBlock(isModel ? '模型决策' : '返回结果', event.output));
+    if (event.output) {
+      const csvName = isCsvOutput(event) ? `agenthub-table-${SHORT(run.id)}.csv` : null;
+      body.append(traceBlock(isModel ? '模型决策' : '返回结果', event.output, { csvName }));
+    }
     if (event.truncated) body.append(h('div', { class: 'trace-truncated' }, '内容过长，已按安全上限截断'));
     return h('li', { class: 'step step-expandable', 'data-tone': tone },
       h('details', {}, h('summary', { class: 'step-summary' }, header), body));
@@ -253,7 +310,9 @@ export async function RunDetail(el, ctx, [id]) {
       detailActions),
     meta,
     h('div', { class: 'run-layout' },
-      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '输出')), output),
+      h('div', { class: 'stack' },
+        h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '输出')), output),
+        childSection),
       h('aside', { class: 'card' }, h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '执行轨迹', traceCount)), trace))));
   paint(run);
 

@@ -11,7 +11,7 @@
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#/runs">
+      <a class="brand" href="#/chat">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <rect x="4" y="6" width="12" height="10" rx="2.5"/><path d="M10 3v3M7.5 11.5h.01M12.5 11.5h.01"/>
@@ -20,6 +20,7 @@
         <span class="brand-text"><strong>AgentHub</strong><small>智能体工作台</small></span>
       </a>
       <nav class="nav" aria-label="主导航">
+        <a href="#/chat" data-route="/chat">对话</a>
         <a href="#/runs" data-route="/runs">运行记录</a>
         <a href="#/evals" data-route="/evals">评测</a>
         <a href="#/skills" data-route="/skills">技能</a>
@@ -34,18 +35,20 @@
             <span class="sys-value" id="sys-user-name"></span>
             <button type="button" class="btn ghost sys-logout" id="btn-logout" title="退出登录">退出</button>
           </div>
-          <button type="button" class="sys-row sys-model-row" id="sys-model-row" title="点击切换模型配置">
+          <button type="button" class="sys-row sys-model-row" id="sys-model-row" title="点击管理或切换模型">
             <span class="dot" id="sys-model-dot"></span><span class="sys-label">模型</span><span class="sys-value" id="sys-model">正在连接</span>
           </button>
-          <div class="sys-row"><span class="sys-label">连接</span><span class="sys-value conn-list" id="sys-connections"></span></div>
         </div>
       </div>
     </aside>
     <div class="main">
       <header class="topbar">
-        <div class="topbar-heading">
-          <h1 id="page-title"></h1>
-          <p class="topbar-sub" id="page-subtitle"></p>
+        <div class="topbar-left">
+          <button type="button" class="btn ghost topbar-toggle" id="sidebar-toggle" aria-label="收起或展开左侧菜单" aria-expanded="true" title="收起左侧菜单"></button>
+          <div class="topbar-heading">
+            <h1 id="page-title"></h1>
+            <p class="topbar-sub" id="page-subtitle"></p>
+          </div>
         </div>
         <div class="topbar-actions" id="page-actions"></div>
       </header>

@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import javax.sql.DataSource;
@@ -37,6 +38,11 @@ public final class JdbcQuerySource implements QuerySource {
         template.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
         template.setMaxRows(MAX_ROWS);
         this.jdbc = new NamedParameterJdbcTemplate(template);
+    }
+
+    /** 使用外部托管连接池（如 HikariCP）构建只读数据源。 */
+    public static JdbcQuerySource external(DataSource dataSource) {
+        return new JdbcQuerySource(Objects.requireNonNull(dataSource, "dataSource"), true);
     }
 
     /** 用只读账号连接外部库；PG 额外通过连接参数强制只读事务，其余驱动尝试 setReadOnly(true)。 */
@@ -154,7 +160,7 @@ public final class JdbcQuerySource implements QuerySource {
         return row;
     }
 
-    private static Properties readOnlyProperties(String url) {
+    public static Properties readOnlyProperties(String url) {
         var properties = new Properties();
         if (url.startsWith("jdbc:postgresql:")) {
             properties.setProperty("options", "-c default_transaction_read_only=on -c statement_timeout=5000");

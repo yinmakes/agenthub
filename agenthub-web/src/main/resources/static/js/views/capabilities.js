@@ -91,6 +91,70 @@ function setCheckBanner(banner, tone, message) {
   banner.replaceChildren(icon(glyph, 14), h('span', {}, message));
 }
 
+function credentialPicker({ label, namePrefix, directPlaceholder, envPlaceholder, envHint, optional }) {
+  let mode = 'direct';
+  let hasSecret = false;
+  let secretHint = '';
+
+  const secretInput = h('input', {
+    class: 'input',
+    name: namePrefix + 'Secret',
+    type: 'password',
+    autocomplete: 'new-password',
+    maxlength: 2048,
+    placeholder: directPlaceholder,
+  });
+  const refInput = input(namePrefix + 'CredentialRef', { placeholder: envPlaceholder, maxlength: 64, required: false });
+  const directWrap = h('div', { class: 'field' },
+    secretInput,
+    h('div', { class: 'field-hint' }, '服务端 AES-256-GCM 加密保存，接口、日志与页面永不回显明文。'));
+  const envWrap = h('div', { class: 'field' },
+    refInput,
+    h('div', { class: 'field-hint' }, envHint));
+
+  const tabDirect = h('button', { type: 'button', 'aria-selected': 'true', onclick: () => setMode('direct') }, '直接输入密钥');
+  const tabEnv = h('button', { type: 'button', 'aria-selected': 'false', onclick: () => setMode('env') }, '引用环境变量');
+
+  function refreshPlaceholder() {
+    secretInput.placeholder = hasSecret
+      ? `已加密保存（${secretHint || '****'}），留空则保持不变`
+      : directPlaceholder;
+  }
+
+  function setMode(next) {
+    mode = next === 'env' ? 'env' : 'direct';
+    const isDirect = mode === 'direct';
+    tabDirect.setAttribute('aria-selected', isDirect ? 'true' : 'false');
+    tabEnv.setAttribute('aria-selected', !isDirect ? 'true' : 'false');
+    directWrap.hidden = !isDirect;
+    envWrap.hidden = isDirect;
+  }
+
+  const el = h('div', { class: 'field' },
+    h('label', { class: 'field-label' },
+      h('span', {}, label), optional && h('span', { class: 'opt' }, optional)),
+    h('div', { class: 'tabs', role: 'tablist' }, tabDirect, tabEnv),
+    directWrap,
+    envWrap);
+
+  setMode('direct');
+  return {
+    el,
+    setMode,
+    setRef(val) { refInput.value = val ?? ''; },
+    setHasSecret(flag, hint = '') { hasSecret = Boolean(flag); secretHint = hint ?? ''; refreshPlaceholder(); },
+    setDisabled(disabled) {
+      el.querySelectorAll('input, button').forEach(control => { control.disabled = disabled; });
+    },
+    values() {
+      if (mode === 'direct') {
+        return { secret: secretInput.value.trim(), credentialRef: '', clearSecret: false };
+      }
+      return { secret: '', credentialRef: refInput.value.trim(), clearSecret: true };
+    },
+  };
+}
+
 function openRegister(ctx, existing) {
   const editing = !!existing;
   const sourceValue = existing?.source ?? 'external';
@@ -134,8 +198,13 @@ function openRegister(ctx, existing) {
   const baseUrl = input('baseUrl', { placeholder: 'https://api.example.com', maxlength: 500, required: false });
   const httpPath = input('httpPath', { placeholder: KINDS.HTTP.operationPlaceholder, maxlength: 2000 });
   const auth = select('auth', AUTH, 'none');
-  const httpToken = input('httpCredentialRef', { placeholder: 'REPORT_API_TOKEN', maxlength: 64, required: false });
-  const httpTokenField = field('凭据引用名', httpToken, { hint: '填写部署环境变量名，实际密钥不经过页面。' });
+  const httpCred = credentialPicker({
+    label: '鉴权凭据',
+    namePrefix: 'http',
+    directPlaceholder: '粘贴 Token 或 API Key',
+    envPlaceholder: 'REPORT_API_TOKEN',
+    envHint: '填写部署环境变量名，实际密钥不会写入能力记录。',
+  });
   const headers = h('div', { class: 'kv-rows' });
   const body = textarea('bodyTemplate', '', { rows: 4, maxlength: 16000, required: false, placeholder: '{"orderId": "{{orderId}}"}' });
   const bodyField = field('请求体模板', body, { optional: 'JSON', hint: '支持 {{参数名}} 占位符，自动做 JSON 字符串转义。' });
@@ -157,7 +226,8 @@ function openRegister(ctx, existing) {
         field('服务地址', baseUrl),
         field('请求路径', httpPath)),
       h('div', { class: 'field-hint' }, '路径支持 {{参数名}} 作为工具参数；服务地址留空则使用部署默认 AGENTHUB_HTTP_ORIGIN / AGENTHUB_HTTP_TOKEN。')),
-    grid(field('鉴权方式', auth), httpTokenField),
+    field('鉴权方式', auth),
+    httpCred.el,
     bodyField,
     httpAdvanced,
     h('div', { class: 'check-row' }, httpCheck),
@@ -166,14 +236,20 @@ function openRegister(ctx, existing) {
   /* ---------- 数据库 (JDBC) ---------- */
   const url = input('url', { placeholder: 'jdbc:postgresql://127.0.0.1:5432/dms', maxlength: 1000, required: false });
   const username = input('username', { placeholder: 'readonly_user', maxlength: 200, required: false });
-  const password = input('jdbcCredentialRef', { placeholder: 'DMS_DB_PASSWORD', maxlength: 64, required: false });
+  const jdbcCred = credentialPicker({
+    label: '数据库密码',
+    namePrefix: 'jdbc',
+    optional: '可选',
+    directPlaceholder: '输入只读账号密码（无密码可留空）',
+    envPlaceholder: 'DMS_DB_PASSWORD',
+    envHint: '填写部署环境变量名；地址中不能内嵌密码。',
+  });
   const jdbcBanner = h('div', { class: 'check-banner', hidden: true });
   const jdbcCheck = h('button', { class: 'btn sm secondary', type: 'button' }, icon('check', 14), '测试连接');
   const jdbcConnFields = h('div', { class: 'form', style: { gap: '14px' } },
-    field('JDBC URL', url, { hint: '留空使用部署默认 AGENTHUB_QUERY_JDBC_URL / USER / PASSWORD；地址中不能内嵌密码。' }),
-    grid(
-      field('用户名', username, { hint: '建议使用只读账号。' }),
-      field('密码引用名', password, { hint: '填写部署环境变量名，密码本身不在这里填写。' })),
+    field('JDBC URL', url, { hint: '留空使用部署默认 AGENTHUB_QUERY_JDBC_URL / USER / PASSWORD；外部库自动启用 HikariCP 只读连接池。' }),
+    field('用户名', username, { hint: '建议使用只读账号。' }),
+    jdbcCred.el,
     h('div', { class: 'check-row' }, jdbcCheck),
     jdbcBanner);
 
@@ -193,16 +269,22 @@ function openRegister(ctx, existing) {
 
   /* ---------- MCP ---------- */
   const endpoint = input('endpoint', { placeholder: 'https://mcp.example.com/mcp', maxlength: 500, required: false });
-  const mcpToken = input('mcpCredentialRef', { placeholder: 'MCP_TOKEN', maxlength: 64, required: false });
+  const mcpCred = credentialPicker({
+    label: '访问令牌',
+    namePrefix: 'mcp',
+    optional: '可选',
+    directPlaceholder: '粘贴 MCP Bearer Token（无鉴权可留空）',
+    envPlaceholder: 'MCP_TOKEN',
+    envHint: '填写部署环境变量名；留空沿用部署默认令牌。',
+  });
   const mcpOperation = input('mcpOperation', { placeholder: KINDS.MCP.operationPlaceholder, maxlength: 2000 });
   const discover = h('button', { class: 'btn sm secondary', type: 'button' }, icon('search', 14), '发现 MCP 工具');
   const discovered = h('div', { class: 'discovered' });
   const mcpBanner = h('div', { class: 'check-banner', hidden: true });
   const mcpSection = h('div', { class: 'form-section', hidden: true },
     h('h3', { class: 'section-title' }, 'MCP 服务'),
-    grid(
-      field('服务地址', endpoint, { hint: '留空使用部署默认 AGENTHUB_MCP_ENDPOINT。' }),
-      field('令牌引用名', mcpToken, { optional: '可选', hint: '填写部署环境变量名。' })),
+    field('服务地址', endpoint, { hint: '留空使用部署默认 AGENTHUB_MCP_ENDPOINT。' }),
+    mcpCred.el,
     h('div', { class: 'check-row' }, discover, h('span', { class: 'field-hint' }, '连接服务并列出可登记的工具')),
     discovered,
     mcpBanner,
@@ -213,9 +295,8 @@ function openRegister(ctx, existing) {
 
   function syncHttpFields() {
     const needsAuth = authSelect.value !== 'none';
-    httpTokenField.hidden = !needsAuth;
-    httpToken.disabled = !needsAuth || httpSection.hidden;
-    httpToken.required = needsAuth && !httpSection.hidden;
+    httpCred.el.hidden = !needsAuth;
+    httpCred.setDisabled(!needsAuth || httpSection.hidden);
     const isGet = methodSelect.value === 'GET';
     bodyField.hidden = isGet;
     body.disabled = isGet || httpSection.hidden;
@@ -238,31 +319,46 @@ function openRegister(ctx, existing) {
       kind: selectedKind,
       source: sourceValue,
       operation,
+      secret: '',
+      clearSecret: false,
     };
     if (selectedKind === 'HTTP' && external && baseUrl.value.trim()) {
+      const cred = authSelect.value === 'none' ? { secret: '', credentialRef: '', clearSecret: true } : httpCred.values();
       capability.http = {
         method: methodSelect.value,
         baseUrl: baseUrl.value.trim(),
         auth: authSelect.value,
-        credentialRef: authSelect.value === 'none' ? null : httpToken.value.trim(),
+        credentialRef: cred.credentialRef || null,
         headers: collectHeaders(headers),
         bodyTemplate: methodSelect.value === 'GET' ? null : (body.value.trim() || null),
         pick: pick.value.trim() || null,
       };
+      capability.secret = cred.secret;
+      capability.clearSecret = cred.clearSecret;
     }
     if (selectedKind === 'JDBC' && (external || sql.value.trim())) {
       const types = {};
       paramTypes.querySelectorAll('select').forEach(control => { if (control.value !== 'text') types[control.dataset.param] = control.value; });
+      const cred = external ? jdbcCred.values() : { secret: '', credentialRef: '', clearSecret: false };
       capability.jdbc = {
         url: external ? url.value.trim() : null,
         username: external ? username.value.trim() : null,
-        credentialRef: external ? password.value.trim() : null,
+        credentialRef: external ? (cred.credentialRef || null) : null,
         sql: sql.value.trim() || null,
         paramTypes: types,
       };
+      if (external) {
+        capability.secret = cred.secret;
+        capability.clearSecret = cred.clearSecret;
+      }
     }
-    if (selectedKind === 'MCP' && endpoint.value.trim()) {
-      capability.mcp = { endpoint: endpoint.value.trim(), credentialRef: mcpToken.value.trim() || null };
+    if (selectedKind === 'MCP') {
+      const cred = mcpCred.values();
+      if (endpoint.value.trim() || cred.secret || cred.credentialRef || existing?.mcp?.hasSecret) {
+        capability.mcp = { endpoint: endpoint.value.trim(), credentialRef: cred.credentialRef || null };
+      }
+      capability.secret = cred.secret;
+      capability.clearSecret = cred.clearSecret;
     }
     return capability;
   };
@@ -311,9 +407,17 @@ function openRegister(ctx, existing) {
     discover.disabled = true;
     setCheckBanner(mcpBanner, 'info', '正在发现 MCP 工具…');
     discovered.replaceChildren();
-    const query = new URLSearchParams({ endpoint: endpoint.value.trim(), credentialRef: mcpToken.value.trim() });
+    const cred = mcpCred.values();
     try {
-      const tools = await api('/capabilities/mcp-tools?' + query);
+      const tools = await api('/capabilities/mcp-tools', {
+        method: 'POST',
+        body: {
+          id: editing ? existing.id : null,
+          endpoint: endpoint.value.trim(),
+          credentialRef: cred.credentialRef,
+          secret: cred.secret,
+        },
+      });
       if (!tools.length) {
         setCheckBanner(mcpBanner, 'warn', '此 MCP 服务没有返回可用工具。');
         return;
@@ -343,7 +447,9 @@ function openRegister(ctx, existing) {
       methodSelect.value = detail.method ?? 'GET';
       authSelect.value = detail.auth ?? 'none';
       baseUrl.value = detail.baseUrl ?? '';
-      httpToken.value = detail.credentialRef ?? '';
+      httpCred.setRef(detail.credentialRef ?? '');
+      httpCred.setHasSecret(detail.hasSecret, detail.secretHint);
+      httpCred.setMode(detail.hasSecret || !detail.credentialRef ? 'direct' : 'env');
       body.value = detail.bodyTemplate ?? '';
       pick.value = detail.pick ?? '';
       const entries = Object.entries(detail.headers ?? {});
@@ -353,13 +459,17 @@ function openRegister(ctx, existing) {
     } else if (capability.kind === 'JDBC') {
       url.value = detail.url ?? '';
       username.value = detail.username ?? '';
-      password.value = detail.credentialRef ?? '';
+      jdbcCred.setRef(detail.credentialRef ?? '');
+      jdbcCred.setHasSecret(detail.hasSecret, detail.secretHint);
+      jdbcCred.setMode(detail.hasSecret || !detail.credentialRef ? 'direct' : 'env');
       sql.value = detail.sql ?? '';
       if (detail.sql && detail.sql.trim()) sqlCollapse.open = true;
     } else if (capability.kind === 'MCP') {
       mcpOperation.value = capability.operation ?? '';
       endpoint.value = detail.endpoint ?? '';
-      mcpToken.value = detail.credentialRef ?? '';
+      mcpCred.setRef(detail.credentialRef ?? '');
+      mcpCred.setHasSecret(detail.hasSecret, detail.secretHint);
+      mcpCred.setMode(detail.hasSecret || !detail.credentialRef ? 'direct' : 'env');
     }
   }
 
@@ -367,7 +477,7 @@ function openRegister(ctx, existing) {
     title: editing ? '编辑能力' : '登记能力',
     description: editing
       ? '标识和类型不可修改。保存后重新校验连接，已绑定它的智能体在下次运行时使用新配置。'
-      : '选择协议类型并填写连接信息。凭据仅保存在部署配置中，不会写入能力记录。',
+      : '选择协议类型并填写连接信息。密钥支持服务端加密保存（永不回显）或引用环境变量。',
     submitText: editing ? '保存修改' : '登记能力',
     size: 'wide',
     content: h('div', { class: 'form-stack' },

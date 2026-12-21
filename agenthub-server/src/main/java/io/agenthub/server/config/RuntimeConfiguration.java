@@ -2,7 +2,9 @@ package io.agenthub.server.config;
 
 import io.agenthub.runtime.agentscope.AgentScopeModels;
 import io.agenthub.runtime.agentscope.HarnessRuntime;
+import io.agenthub.runtime.api.ModelConfig;
 import io.agenthub.server.agent.AgentService;
+import io.agenthub.server.agent.ModelProfileLookup;
 import io.agenthub.server.credential.RuntimeCredentials;
 import io.agenthub.server.execution.RunExecutor;
 import io.agenthub.server.plugin.CapabilityUsage;
@@ -30,6 +32,11 @@ class RuntimeConfiguration {
     }
 
     @Bean
+    ModelProfileLookup modelProfileLookup(ModelSettingsService modelSettings) {
+        return modelSettings::existsProfile;
+    }
+
+    @Bean
     AgentScopeModels agentModels(RuntimeCredentials credentials) {
         return new AgentScopeModels(credentials.modelKey(), credentials.modelBaseUrl(),
                 credentials.modelCompletionsPath(), credentials.modelApiKey(), credentials.modelName());
@@ -41,9 +48,12 @@ class RuntimeConfiguration {
     }
 
     @Bean
-    RunExecutor runExecutor(HarnessRuntime runtime, ToolAssembler tools) {
-        return (spec, granted, onEvent, onDelta) ->
-                runtime.execute(spec, tools.assemble(granted, spec.skill()), onEvent, onDelta);
+    RunExecutor runExecutor(HarnessRuntime runtime, ToolAssembler tools, ModelSettingsService modelSettings) {
+        return (spec, granted, builtinTools, modelProfileId, subAgents, subAgentInvoker, onEvent, onDelta) -> {
+            ModelConfig resolved = modelSettings.resolveForRun(modelProfileId);
+            return runtime.execute(resolved == null ? spec : spec.withModel(resolved),
+                    tools.assemble(granted, spec.skill(), builtinTools, subAgents, subAgentInvoker), onEvent, onDelta);
+        };
     }
 
     @Bean

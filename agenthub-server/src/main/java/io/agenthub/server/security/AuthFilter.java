@@ -81,12 +81,20 @@ public class AuthFilter extends OncePerRequestFilter {
             }
             return true;
         }
-        // VIEWER：只读浏览 + 发起任务运行
+        // VIEWER：只读浏览 + 发起任务运行 + 管理自己的多轮对话
         if ("GET".equals(method)) {
             return !path.startsWith("/api/capabilities/mcp-tools");
         }
-        return "POST".equals(method)
-                && ("/api/runs".equals(path) || (path.startsWith("/api/runs/") && path.endsWith("/cancel")));
+        if ("POST".equals(method)) {
+            return "/api/runs".equals(path)
+                    || (path.startsWith("/api/runs/") && path.endsWith("/cancel"))
+                    || "/api/conversations".equals(path)
+                    || (path.startsWith("/api/conversations/") && path.endsWith("/messages"));
+        }
+        if ("PATCH".equals(method) || "DELETE".equals(method)) {
+            return path.startsWith("/api/conversations/");
+        }
+        return false;
     }
 
     private static boolean isAuditedMutation(String method, String path) {

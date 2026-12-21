@@ -2,8 +2,11 @@ package io.agenthub.server.config;
 
 import io.agenthub.server.agent.AgentService;
 import io.agenthub.server.agent.AgentService.Agent;
+import io.agenthub.server.config.ModelSettingsService.ModelProfile;
 import io.agenthub.server.execution.ExecutionService;
 import io.agenthub.server.execution.ExecutionService.RunSummary;
+import io.agenthub.server.plugin.BuiltinToolCatalog;
+import io.agenthub.server.plugin.BuiltinToolCatalog.BuiltinToolGroup;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.security.AuthFilter;
@@ -23,14 +26,17 @@ import org.springframework.web.bind.annotation.RestController;
 class StudioController {
     private final ModelSettingsService modelSettings;
     private final CapabilityService capabilities;
+    private final BuiltinToolCatalog builtinTools;
     private final SkillService skills;
     private final AgentService agents;
     private final ExecutionService execution;
 
-    StudioController(ModelSettingsService modelSettings, CapabilityService capabilities, SkillService skills,
+    StudioController(ModelSettingsService modelSettings, CapabilityService capabilities,
+                     BuiltinToolCatalog builtinTools, SkillService skills,
                      AgentService agents, ExecutionService execution) {
         this.modelSettings = modelSettings;
         this.capabilities = capabilities;
+        this.builtinTools = builtinTools;
         this.skills = skills;
         this.agents = agents;
         this.execution = execution;
@@ -49,11 +55,13 @@ class StudioController {
                 ? execution.recentForOwner(user.id())
                 : execution.recent();
         return new Overview(status.mode(), status.modelName(), status.activeLabel(), status.overridden(),
-                capabilities.configuredSources(), capabilities.list(), skills.draftSummaries(), skills.releases(),
-                agents.list(), runs);
+                capabilities.configuredSources(), status.profiles(), builtinTools.list(), capabilities.list(),
+                skills.draftSummaries(), skills.releases(), agents.list(), runs);
     }
 
     record Overview(String mode, String model, String modelLabel, boolean modelOverridden,
-                    Map<String, Boolean> externalSources, List<Capability> capabilities, List<DraftSummary> drafts,
-                    List<ReleaseSummary> releases, List<Agent> agents, List<RunSummary> runs) {}
+                    Map<String, Boolean> externalSources, List<ModelProfile> modelProfiles,
+                    List<BuiltinToolGroup> builtinTools, List<Capability> capabilities,
+                    List<DraftSummary> drafts, List<ReleaseSummary> releases,
+                    List<Agent> agents, List<RunSummary> runs) {}
 }

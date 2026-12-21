@@ -10,10 +10,11 @@ spring:
     url: ${AGENTHUB_DB_URL:jdbc:h2:file:./data/catalog}
     username: ${AGENTHUB_DB_USER:sa}
     password: ${AGENTHUB_DB_PASSWORD:}
-  sql:
-    init:
-      mode: always
-      schema-locations: classpath:db/migration/V001__catalog.sql,classpath:db/migration/V002__runs_and_events.sql,classpath:db/migration/V003__evals.sql,classpath:db/migration/V004__auth_and_audit.sql,classpath:db/migration/V005__secrets.sql
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 0
   servlet:
     multipart:
       max-file-size: 2MB
@@ -36,6 +37,8 @@ agenthub:
     password: ${AGENTHUB_QUERY_JDBC_PASSWORD:}
     sql: ${AGENTHUB_QUERY_SQL:}
     adhoc: ${AGENTHUB_QUERY_ADHOC:false}
+    pool-max-size: ${AGENTHUB_QUERY_POOL_MAX_SIZE:6}
+    pool-max-count: ${AGENTHUB_QUERY_POOL_MAX_COUNT:16}
   auth:
     enabled: ${AGENTHUB_AUTH_ENABLED:false}
     admin-user: ${AGENTHUB_ADMIN_USER:}

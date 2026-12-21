@@ -30,34 +30,39 @@ public class CapabilityConnections {
     }
 
     /** 登记前的校验：来源可用、操作有效；MCP 还要确认工具真实存在。 */
-    void validate(Capability capability) {
+    void validate(Capability capability, String explicitSecret) {
         switch (capability.kind()) {
-            case HTTP -> http.binding(capability);
-            case JDBC -> jdbc.validate(capability);
+            case HTTP -> http.binding(capability, explicitSecret);
+            case JDBC -> jdbc.validate(capability, explicitSecret);
             case MCP -> {
                 if (!"external".equals(capability.source())) throw new IllegalArgumentException("无效的 MCP 来源");
                 McpConnections.toolName(capability.id(), capability.operation());
-                mcp.validate(capability);
+                mcp.validate(capability, explicitSecret);
             }
         }
     }
 
     /** 页面"测试连接"：校验配置并实际连一次，返回说明文字。 */
-    Check check(Capability capability) {
+    Check check(Capability capability, String explicitSecret) {
         Capability probe = new Capability(capability.id() == null ? "check" : capability.id(),
                 capability.description() == null || capability.description().isBlank() ? "连接检查" : capability.description(),
                 capability.kind(), capability.source() == null ? "external" : capability.source(),
                 capability.operation() == null ? "" : capability.operation(),
                 capability.http(), capability.jdbc(), capability.mcp());
         return switch (capability.kind()) {
-            case HTTP -> http.check(probe);
-            case JDBC -> jdbc.check(probe);
+            case HTTP -> http.check(probe, explicitSecret);
+            case JDBC -> jdbc.check(probe, explicitSecret);
             case MCP -> {
-                if (probe.operation() == null || probe.operation().isBlank()) yield mcp.check(probe);
-                mcp.validate(probe);
+                if (probe.operation() == null || probe.operation().isBlank()) yield mcp.check(probe, explicitSecret);
+                mcp.validate(probe, explicitSecret);
                 yield Check.ok("连接成功，工具 " + probe.operation() + " 可用。");
             }
         };
+    }
+
+    /** 回收指定能力关联的动态连接池（更新或删除时调用）。 */
+    public void evict(String capabilityId) {
+        jdbc.evict(capabilityId);
     }
 
     /**
@@ -82,8 +87,8 @@ public class CapabilityConnections {
         return jdbc.adhoc();
     }
 
-    public List<String> discoverMcp(String endpoint, String credentialRef) {
-        return mcp.discover(endpoint, credentialRef);
+    public List<String> discoverMcp(String endpoint, String credentialRef, String explicitSecret) {
+        return mcp.discover(endpoint, credentialRef, explicitSecret);
     }
 
     /** 数据源能力 → 已配置的连接；未配置时给出明确错误。 */

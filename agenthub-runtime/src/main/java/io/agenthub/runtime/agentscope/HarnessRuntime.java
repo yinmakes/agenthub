@@ -1,6 +1,7 @@
 package io.agenthub.runtime.agentscope;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agenthub.runtime.api.ConversationTurn;
 import io.agenthub.runtime.api.RunEvent;
 import io.agenthub.runtime.api.RunResult;
 import io.agenthub.runtime.api.RunSpec;
@@ -34,6 +35,7 @@ import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -73,7 +75,7 @@ public final class HarnessRuntime {
         long runStartNanos = System.nanoTime();
         var repository = SkillWorkspace.prepare(spec.workspace(), spec.skill());
         var skillId = repository.getAllSkills().getFirst().getSkillId();
-        Model model = models.forRun(skillId);
+        Model model = models.forRun(skillId, spec.model());
         var recorder = new TraceRecorder(onEvent);
         var agent = HarnessAgent.builder().name("agenthub")
                 .model(model).sysPrompt(spec.instructions()).workspace(spec.workspace()).skillRepository(repository)
@@ -90,7 +92,7 @@ public final class HarnessRuntime {
             var completed = ConcurrentHashMap.<String>newKeySet();
             var failedTools = ConcurrentHashMap.<String>newKeySet();
             var seenFallback = new ConcurrentHashMap<String, RunEvent>();
-            var outcome = agent.streamEvents(user(spec.task()), context)
+            var outcome = agent.streamEvents(buildInputMessages(spec), context)
                     .doOnNext(event -> {
                         if (event instanceof ToolResultEndEvent tool) {
                             String name = tool.getToolCallName();
@@ -124,7 +126,7 @@ public final class HarnessRuntime {
             long durationMs = elapsedMs(runStartNanos);
             RunResult result = model instanceof ReportDemoModel demo
                     ? new RunResult("DEMO", outcome, failedTools.isEmpty() && completed.containsAll(demo.availableSteps()))
-                    : models.outcome(outcome, completed, failedTools);
+                    : models.outcome(spec.model() != null ? spec.model().modelName() : null, outcome, completed, failedTools);
             return result.withMetrics(durationMs, recorder.inputTokens(), recorder.outputTokens(), recorder.totalTokens());
         } finally {
             agent.close();
@@ -134,6 +136,20 @@ public final class HarnessRuntime {
                 // 单次运行临时目录清理失败不影响主流程结果。
             }
         }
+    }
+
+    private static List<Msg> buildInputMessages(RunSpec spec) {
+        var history = spec.history();
+        if (history == null || history.isEmpty()) {
+            return List.of(user(spec.task()));
+        }
+        var messages = new ArrayList<Msg>(history.size() + 1);
+        for (ConversationTurn turn : history) {
+            MsgRole role = "assistant".equals(turn.role()) ? MsgRole.ASSISTANT : MsgRole.USER;
+            messages.add(Msg.builder().role(role).textContent(turn.content()).build());
+        }
+        messages.add(user(spec.task()));
+        return messages;
     }
 
     private static Msg user(String text) {

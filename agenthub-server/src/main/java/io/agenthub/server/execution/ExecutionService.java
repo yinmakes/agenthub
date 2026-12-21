@@ -1,5 +1,6 @@
 package io.agenthub.server.execution;
 
+import io.agenthub.runtime.api.ConversationTurn;
 import io.agenthub.runtime.api.RunEvent;
 import io.agenthub.runtime.api.RunSpec;
 import io.agenthub.runtime.policy.RunPolicy;
@@ -8,11 +9,16 @@ import io.agenthub.server.agent.AgentService.Agent;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.ToolAssembler;
+import io.agenthub.server.plugin.ToolAssembler.SubAgentInvoker;
+import io.agenthub.server.plugin.ToolAssembler.SubAgentSpec;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.skill.SkillService.Release;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
@@ -33,6 +39,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 @Service
 public class ExecutionService implements ApplicationRunner {
     private static final Logger LOG = LoggerFactory.getLogger(ExecutionService.class);
+    private static final int MAX_DELEGATE_OUTPUT_CHARS = 12_000;
+    private static final long MIN_REMAINING_BUDGET_NANOS = 2_000_000_000L;
 
     private final RunStore store;
     private final RunStreamHub streams;
@@ -108,18 +116,7 @@ public class ExecutionService implements ApplicationRunner {
         }
         ActiveRun active = activeRuns.get(id);
         if (active != null) {
-            active.cancelled.set(true);
-            Future<?> future = active.future;
-            if (future != null) future.cancel(true);
-            if (active.finalized.compareAndSet(false, true)) {
-                long durationMs = Math.max(0L, (System.nanoTime() - active.createdNanos) / 1_000_000L);
-                store.complete(id, "CANCELLED", null, null, "运行已手动取消",
-                        Instant.now().toString(), durationMs, null, null, null);
-                Run cancelled = store.require(id);
-                streams.publishDone(id, cancelled);
-                activeRuns.remove(id, active);
-                return cancelled;
-            }
+            cancelActiveTree(id, active);
             return store.require(id);
         }
         store.complete(id, "CANCELLED", null, null, "运行已手动取消",
@@ -129,11 +126,36 @@ public class ExecutionService implements ApplicationRunner {
         return cancelled;
     }
 
+    private void cancelActiveTree(String runId, ActiveRun active) {
+        active.cancelled.set(true);
+        // 先级联取消所有活跃子运行，确保父运行中断时子专家不会变成孤儿任务。
+        for (ActiveRun child : List.copyOf(active.children)) {
+            cancelActiveTree(child.runId, child);
+        }
+        Future<?> future = active.future;
+        if (future != null) future.cancel(true);
+        Thread thread = active.runnerThread;
+        if (thread != null) thread.interrupt();
+        if (active.finalized.compareAndSet(false, true)) {
+            long durationMs = Math.max(0L, (System.nanoTime() - active.createdNanos) / 1_000_000L);
+            store.complete(runId, "CANCELLED", null, null, "运行已手动取消",
+                    Instant.now().toString(), durationMs, null, null, null);
+            Run cancelled = store.require(runId);
+            streams.publishDone(runId, cancelled);
+            activeRuns.remove(runId, active);
+        }
+    }
+
     public Run enqueue(String agentId, String task, String draftName) {
         return enqueue(agentId, task, draftName, null, null);
     }
 
     public Run enqueue(String agentId, String task, String draftName, String evalRunId, String ownerId) {
+        return enqueue(agentId, task, draftName, evalRunId, ownerId, null, List.of());
+    }
+
+    public Run enqueue(String agentId, String task, String draftName, String evalRunId, String ownerId,
+                       String conversationId, List<ConversationTurn> history) {
         if (task == null || task.isBlank() || task.length() > 4000) {
             throw new IllegalArgumentException("任务须为 1 至 4000 字符");
         }
@@ -147,16 +169,20 @@ public class ExecutionService implements ApplicationRunner {
         List<Capability> grantedTools = agent.capabilityIds().stream()
                 .map(capabilities::require)
                 .filter(capability -> RunPolicy.allowsSource(draftRun, capability.source())).toList();
-        this.tools.check(grantedTools, release.pack());
+        List<SubAgentSpec> subAgents = resolveSubAgents(agent);
+        this.tools.check(grantedTools, release.pack(), agent.builtinTools(), subAgents);
         long nowEpoch = System.currentTimeMillis();
         var run = new Run(UUID.randomUUID().toString(), "QUEUED", task, Instant.ofEpochMilli(nowEpoch).toString(),
-                new RunSnapshot(agent, release, grantedTools), List.of(), null, null, null,
-                null, null, null, null, null, null, evalRunId, ownerId, draftRun);
+                new RunSnapshot(agent, release, grantedTools, subAgents), List.of(), null, null, null,
+                null, null, null, null, null, null, evalRunId, ownerId, draftRun, conversationId,
+                null, 0, List.of());
         store.insertQueued(run, nowEpoch);
-        var active = new ActiveRun();
+        long deadlineNanos = System.nanoTime() + RunPolicy.RUN_TIMEOUT.toNanos();
+        var active = new ActiveRun(run.id(), deadlineNanos, new AtomicInteger(0));
         activeRuns.put(run.id(), active);
+        List<ConversationTurn> safeHistory = history == null ? List.of() : List.copyOf(history);
         try {
-            active.future = executor.submit(() -> execute(run, active));
+            active.future = executor.submit(() -> executeInline(run, active, safeHistory, true));
         } catch (RejectedExecutionException e) {
             activeRuns.remove(run.id(), active);
             store.complete(run.id(), "FAILED", null, null, "运行队列已满，请稍后重试",
@@ -166,11 +192,97 @@ public class ExecutionService implements ApplicationRunner {
         return run;
     }
 
-    private void execute(Run queued, ActiveRun active) {
+    private List<SubAgentSpec> resolveSubAgents(Agent agent) {
+        List<String> subIds = agent.subAgentIds();
+        if (subIds == null || subIds.isEmpty()) return List.of();
+        List<SubAgentSpec> specs = new ArrayList<>(subIds.size());
+        Set<String> usedNames = new HashSet<>();
+        for (String subId : subIds) {
+            Agent child = agents.require(subId);
+            String baseName = ToolAssembler.delegateToolName(child.id());
+            String toolName = baseName;
+            int suffix = 2;
+            while (!usedNames.add(toolName)) {
+                String tail = "_" + suffix++;
+                String head = baseName.length() + tail.length() > 56
+                        ? baseName.substring(0, 56 - tail.length())
+                        : baseName;
+                toolName = head + tail;
+            }
+            specs.add(new SubAgentSpec(toolName, child.id(), child.name(), child.routingDescription()));
+        }
+        return List.copyOf(specs);
+    }
+
+    private String executeSubAgent(Run parentRun, ActiveRun parentActive, String childAgentId,
+                                   String task, String context) {
+        if (parentActive.cancelled.get()) {
+            throw new IllegalStateException("父运行已取消");
+        }
+        if (parentRun.depth() >= RunPolicy.MAX_DELEGATION_DEPTH) {
+            throw new IllegalStateException("已达到最大委派深度上限（" + RunPolicy.MAX_DELEGATION_DEPTH + "）");
+        }
+        if (parentActive.delegationCount.incrementAndGet() > RunPolicy.MAX_DELEGATIONS_PER_RUN) {
+            throw new IllegalStateException("单次运行最多委派 " + RunPolicy.MAX_DELEGATIONS_PER_RUN + " 次子智能体");
+        }
+        long remainingNanos = parentActive.deadlineNanos - System.nanoTime();
+        if (remainingNanos <= MIN_REMAINING_BUDGET_NANOS) {
+            throw new IllegalStateException("父运行剩余超时时间不足，无法继续委派专家");
+        }
+
+        Agent childAgent = agents.require(childAgentId);
+        Release childRelease = skills.requireRelease(childAgent.releaseId());
+        boolean draftRun = Boolean.TRUE.equals(parentRun.isDraft());
+        List<Capability> childCaps = childAgent.capabilityIds().stream()
+                .map(capabilities::require)
+                .filter(capability -> RunPolicy.allowsSource(draftRun, capability.source())).toList();
+        List<SubAgentSpec> childSubAgents = parentRun.depth() + 1 < RunPolicy.MAX_DELEGATION_DEPTH
+                ? resolveSubAgents(childAgent)
+                : List.of();
+        this.tools.check(childCaps, childRelease.pack(), childAgent.builtinTools(), childSubAgents);
+
+        String childTask = (context == null || context.isBlank())
+                ? task
+                : "任务：\n" + task + "\n\n来自总控的背景信息：\n" + context;
+        if (childTask.length() > 4000) {
+            childTask = childTask.substring(0, 4000);
+        }
+
+        long nowEpoch = System.currentTimeMillis();
+        var childRun = new Run(UUID.randomUUID().toString(), "QUEUED", childTask, Instant.ofEpochMilli(nowEpoch).toString(),
+                new RunSnapshot(childAgent, childRelease, childCaps, childSubAgents), List.of(), null, null, null,
+                null, null, null, null, null, null, parentRun.evalRunId(), parentRun.ownerId(), draftRun, null,
+                parentRun.id(), parentRun.depth() + 1, List.of());
+        store.insertQueued(childRun, nowEpoch);
+
+        var childActive = new ActiveRun(childRun.id(), parentActive.deadlineNanos, parentActive.delegationCount);
+        activeRuns.put(childRun.id(), childActive);
+        parentActive.children.add(childActive);
+        try {
+            executeInline(childRun, childActive, List.of(), false);
+        } finally {
+            parentActive.children.remove(childActive);
+            activeRuns.remove(childRun.id(), childActive);
+        }
+
+        Run finished = store.require(childRun.id());
+        if (!"SUCCEEDED".equals(finished.status())) {
+            String err = finished.error() == null || finished.error().isBlank() ? finished.status() : finished.error();
+            throw new IllegalStateException("子智能体【" + childAgent.name() + "】执行失败：" + err);
+        }
+        String output = finished.output() == null ? "" : finished.output().strip();
+        if (output.length() > MAX_DELEGATE_OUTPUT_CHARS) {
+            output = output.substring(0, MAX_DELEGATE_OUTPUT_CHARS) + "\n\n…（子智能体输出较长已截断）";
+        }
+        return output;
+    }
+
+    private void executeInline(Run queued, ActiveRun active, List<ConversationTurn> history, boolean streamDeltas) {
         if (active.cancelled.get() || active.finalized.get()) {
             activeRuns.remove(queued.id(), active);
             return;
         }
+        active.runnerThread = Thread.currentThread();
         long startNanos = System.nanoTime();
         String startedAt = Instant.now().toString();
         var seq = new AtomicInteger(0);
@@ -179,8 +291,13 @@ public class ExecutionService implements ApplicationRunner {
             streams.publishStatus(queued.id(), "RUNNING");
             var snapshot = queued.spec();
             var spec = new RunSpec(workspace.resolve(queued.id()), queued.id(), snapshot.agent().instructions(),
-                    snapshot.release().pack(), queued.task());
-            var result = runtime.execute(spec, snapshot.tools(),
+                    snapshot.release().pack(), queued.task(), null, history);
+            List<SubAgentSpec> subAgents = snapshot.subAgents() == null ? List.of() : snapshot.subAgents();
+            SubAgentInvoker invoker = subAgents.isEmpty()
+                    ? null
+                    : (childAgentId, subTask, subContext) -> executeSubAgent(queued, active, childAgentId, subTask, subContext);
+            var result = runtime.execute(spec, snapshot.tools(), snapshot.agent().builtinTools(),
+                    snapshot.agent().modelProfileId(), subAgents, invoker,
                     trace -> {
                         if (active.cancelled.get()) return;
                         try {
@@ -190,11 +307,13 @@ public class ExecutionService implements ApplicationRunner {
                         }
                         streams.publishTrace(queued.id(), trace);
                     },
-                    (replyId, delta) -> {
-                        if (!active.cancelled.get()) {
-                            streams.publishDelta(queued.id(), replyId, delta);
-                        }
-                    });
+                    streamDeltas
+                            ? (replyId, delta) -> {
+                                if (!active.cancelled.get()) {
+                                    streams.publishDelta(queued.id(), replyId, delta);
+                                }
+                            }
+                            : null);
             if (active.finalized.compareAndSet(false, true)) {
                 long durationMs = result.durationMs() != null
                         ? result.durationMs()
@@ -225,6 +344,7 @@ public class ExecutionService implements ApplicationRunner {
                 streams.publishDone(queued.id(), store.require(queued.id()));
             }
         } finally {
+            active.runnerThread = null;
             activeRuns.remove(queued.id(), active);
         }
     }
@@ -248,22 +368,82 @@ public class ExecutionService implements ApplicationRunner {
     }
 
     private static final class ActiveRun {
+        final String runId;
         final long createdNanos = System.nanoTime();
+        final long deadlineNanos;
+        final AtomicInteger delegationCount;
+        final Set<ActiveRun> children = ConcurrentHashMap.newKeySet();
         final AtomicBoolean cancelled = new AtomicBoolean(false);
         final AtomicBoolean finalized = new AtomicBoolean(false);
         volatile Future<?> future;
+        volatile Thread runnerThread;
+
+        private ActiveRun(String runId, long deadlineNanos, AtomicInteger delegationCount) {
+            this.runId = runId;
+            this.deadlineNanos = deadlineNanos;
+            this.delegationCount = delegationCount;
+        }
     }
 
-    public record RunSnapshot(Agent agent, Release release, List<Capability> tools) {}
+    public record RunSnapshot(Agent agent, Release release, List<Capability> tools, List<SubAgentSpec> subAgents) {
+        public RunSnapshot(Agent agent, Release release, List<Capability> tools) {
+            this(agent, release, tools, List.of());
+        }
+    }
 
     public record RunSummary(String id, String status, String task, String createdAt,
                              String agentId, String agentName, String model,
                              Long durationMs, Integer inputTokens, Integer outputTokens, Integer totalTokens,
-                             String evalRunId, String ownerId, Boolean isDraft, Long createdEpochMs) {}
+                             String evalRunId, String ownerId, Boolean isDraft, Long createdEpochMs,
+                             String conversationId, String parentRunId, int depth) {
+        public RunSummary(String id, String status, String task, String createdAt,
+                          String agentId, String agentName, String model,
+                          Long durationMs, Integer inputTokens, Integer outputTokens, Integer totalTokens,
+                          String evalRunId, String ownerId, Boolean isDraft, Long createdEpochMs) {
+            this(id, status, task, createdAt, agentId, agentName, model,
+                    durationMs, inputTokens, outputTokens, totalTokens,
+                    evalRunId, ownerId, isDraft, createdEpochMs, null, null, 0);
+        }
+
+        public RunSummary(String id, String status, String task, String createdAt,
+                          String agentId, String agentName, String model,
+                          Long durationMs, Integer inputTokens, Integer outputTokens, Integer totalTokens,
+                          String evalRunId, String ownerId, Boolean isDraft, Long createdEpochMs,
+                          String conversationId) {
+            this(id, status, task, createdAt, agentId, agentName, model,
+                    durationMs, inputTokens, outputTokens, totalTokens,
+                    evalRunId, ownerId, isDraft, createdEpochMs, conversationId, null, 0);
+        }
+    }
 
     public record Run(String id, String status, String task, String createdAt, RunSnapshot spec,
                       List<RunEvent> trace, String model, String output, String error,
                       String startedAt, String finishedAt, Long durationMs,
                       Integer inputTokens, Integer outputTokens, Integer totalTokens,
-                      String evalRunId, String ownerId, Boolean isDraft) {}
+                      String evalRunId, String ownerId, Boolean isDraft, String conversationId,
+                      String parentRunId, int depth, List<RunSummary> childRuns) {
+        public Run {
+            childRuns = childRuns == null ? List.of() : List.copyOf(childRuns);
+        }
+
+        public Run(String id, String status, String task, String createdAt, RunSnapshot spec,
+                   List<RunEvent> trace, String model, String output, String error,
+                   String startedAt, String finishedAt, Long durationMs,
+                   Integer inputTokens, Integer outputTokens, Integer totalTokens,
+                   String evalRunId, String ownerId, Boolean isDraft) {
+            this(id, status, task, createdAt, spec, trace, model, output, error,
+                    startedAt, finishedAt, durationMs, inputTokens, outputTokens, totalTokens,
+                    evalRunId, ownerId, isDraft, null, null, 0, List.of());
+        }
+
+        public Run(String id, String status, String task, String createdAt, RunSnapshot spec,
+                   List<RunEvent> trace, String model, String output, String error,
+                   String startedAt, String finishedAt, Long durationMs,
+                   Integer inputTokens, Integer outputTokens, Integer totalTokens,
+                   String evalRunId, String ownerId, Boolean isDraft, String conversationId) {
+            this(id, status, task, createdAt, spec, trace, model, output, error,
+                    startedAt, finishedAt, durationMs, inputTokens, outputTokens, totalTokens,
+                    evalRunId, ownerId, isDraft, conversationId, null, 0, List.of());
+        }
+    }
 }

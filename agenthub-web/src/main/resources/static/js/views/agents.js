@@ -1,15 +1,42 @@
 /* 智能体：列表、详情与新建、编辑抽屉。 */
 import { api } from '../api.js';
 import {
-  h, icon, tag, kindTag, relativeTime, absoluteTime, badge, drawer, confirmDialog, field, input, textarea, empty, notFound, alert, toast,
+  h, icon, tag, kindTag, relativeTime, absoluteTime, badge, drawer, confirmDialog, field, select, input, textarea, empty, notFound, alert, toast,
 } from '../ui.js';
 
-const SHORT = id => id.slice(0, 8);
 const GRANT_KEY = 'agenthub.agent.grants';
+const BUILTIN_KEY = 'agenthub.agent.builtinTools';
 const KIND_GROUP = { JDBC: '数据库', HTTP: 'HTTP 接口', MCP: 'MCP 工具' };
+
+function versionTag(releaseId, releaseName) {
+  if (!releaseId) return '';
+  if (releaseName && releaseId.startsWith(releaseName + '-')) {
+    return releaseId.slice(releaseName.length + 1);
+  }
+  return releaseId.slice(0, 8);
+}
 
 function readGrants() {
   try { return JSON.parse(localStorage.getItem(GRANT_KEY) || 'null'); } catch { return null; }
+}
+function readBuiltin() {
+  try { return JSON.parse(localStorage.getItem(BUILTIN_KEY) || 'null'); } catch { return null; }
+}
+
+function wouldCreateCycle(allAgents, parentId, candidateId) {
+  if (!parentId || !candidateId) return false;
+  if (parentId === candidateId) return true;
+  const map = new Map(allAgents.map(a => [a.id, a.subAgentIds ?? []]));
+  const stack = [candidateId];
+  const seen = new Set();
+  while (stack.length) {
+    const current = stack.pop();
+    if (current === parentId) return true;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    for (const next of (map.get(current) ?? [])) stack.push(next);
+  }
+  return false;
 }
 
 function openEditor(ctx, agent) {
@@ -31,7 +58,7 @@ function openEditor(ctx, agent) {
 
   const releaseGroup = group('技能（单选）', releases.map(release => grantRow(
     h('input', { type: 'radio', name: 'releaseId', value: release.id, checked: release.id === rememberedRelease }),
-    release.name, `${SHORT(release.id)} · ${relativeTime(release.publishedAt)}`, `技能 ${release.name}`)));
+    release.name, `${versionTag(release.id, release.name)} · ${relativeTime(release.publishedAt)}`, `技能 ${release.name}`)));
 
   const kindGroups = new Map();
   for (const capability of data.capabilities) {
@@ -77,22 +104,112 @@ function openEditor(ctx, agent) {
   groups.addEventListener('change', remember);
   refreshCount();
 
+  const builtinCatalog = data.builtinTools ?? [];
+  const savedBuiltin = editing ? null : readBuiltin();
+  const rememberedBuiltin = new Set(editing
+    ? (agent.builtinTools ?? [])
+    : (Array.isArray(savedBuiltin) ? savedBuiltin : [])
+      .filter(id => builtinCatalog.some(group => group.id === id)));
+
+  const builtinList = h('div', { class: 'builtin-list' }, builtinCatalog.map(item => h('label', { class: 'builtin-option' },
+    h('input', { type: 'checkbox', name: 'builtinTools', value: item.id, checked: rememberedBuiltin.has(item.id) }),
+    h('div', { class: 'builtin-body' },
+      h('div', { class: 'builtin-title' }, item.name),
+      h('div', { class: 'builtin-desc' }, item.description),
+      h('div', { class: 'builtin-tools mono' }, item.toolNames.map(name => h('span', { class: 'builtin-chip' }, name)))))));
+
+  builtinList.addEventListener('change', () => {
+    if (!editing) {
+      const selected = [...builtinList.querySelectorAll('input[name="builtinTools"]:checked')].map(box => box.value);
+      try { localStorage.setItem(BUILTIN_KEY, JSON.stringify(selected)); } catch { /* 隐私模式下仅本次生效 */ }
+    }
+  });
+
+  const profiles = data.modelProfiles ?? [];
+  const defaultModelLabel = data.modelLabel || data.model || data.mode || '默认模型';
+  const currentModelId = editing ? (agent.modelProfileId ?? '') : '';
+  const modelOptions = [
+    ['', `跟随全局默认（当前：${defaultModelLabel}）`],
+    ...profiles.map(p => [p.id, `${p.name}（${p.modelName}）`]),
+    ['__demo__', '离线演示模型'],
+  ];
+  if (currentModelId && !modelOptions.some(([value]) => value === currentModelId)) {
+    modelOptions.push([currentModelId, `${currentModelId}（已失效）`]);
+  }
+  const modelField = field('使用模型', select('modelProfileId', modelOptions, currentModelId, { required: false }), {
+    optional: '可选',
+    hint: '默认跟随左下角全局模型；也可单独指定已保存的大模型。',
+  });
+
+  const selectedSubAgents = new Set(editing ? (agent.subAgentIds ?? []) : []);
+  const candidateAgents = data.agents.filter(item => !editing || item.id !== agent.id);
+  const subAgentList = candidateAgents.length
+    ? h('div', { class: 'subagent-picker' }, candidateAgents.map(item => {
+      const cyclic = editing && wouldCreateCycle(data.agents, agent.id, item.id);
+      const itemModel = modelInfo(data, item.modelProfileId);
+      const itemDesc = item.description || item.instructions || '';
+      const capCount = (item.capabilityIds?.length ?? 0) + (item.builtinTools?.length ?? 0);
+      return h('label', { class: 'subagent-option', 'data-disabled': cyclic ? 'true' : 'false' },
+        h('input', {
+          type: 'checkbox',
+          name: 'subAgentIds',
+          value: item.id,
+          checked: !cyclic && selectedSubAgents.has(item.id),
+          disabled: cyclic,
+        }),
+        h('div', { class: 'subagent-body' },
+          h('div', { class: 'subagent-title' },
+            h('strong', {}, item.name),
+            tag(itemModel.label, itemModel.tone),
+            capCount ? tag(`${capCount} 项工具`, 'neutral') : null,
+            cyclic ? tag('将形成环路', 'warn') : null),
+          h('div', { class: 'subagent-desc truncate', title: itemDesc }, itemDesc)));
+    }))
+    : h('div', { class: 'field-hint' }, '暂无其他可委派的智能体，先创建领域专家后即可挂载到总控下。');
+
   drawer({
     title: editing ? '编辑智能体' : '新建智能体',
     description: editing
       ? '修改对之后发起的运行生效；已完成的运行保留当时的配置快照。'
-      : '智能体由系统指令、一个技能版本和一组允许调用的能力组成。',
+      : '智能体由系统指令、一个技能版本、模型选择、外部能力授权、内置基础工具与可选的子智能体组成。',
     submitText: editing ? '保存' : '创建',
-    content: h('div', { class: 'form' },
-      field('名称', input('name', { value: agent?.name ?? '', placeholder: '报表核验助手', maxlength: 80 })),
-      field('系统指令', textarea('instructions', agent?.instructions ?? '', { rows: 5, maxlength: 4000, placeholder: '描述智能体的角色、回答范围和约束' })),
-      field('能力授权', h('div', { class: 'grant-picker' }, filter, groups,
-        data.capabilities.length ? null : h('div', { class: 'grant-count' }, '还没有登记能力，可先在能力接入中登记。'), count),
-        { hint: '技能版本单选，能力可多选；数据库类能力最多绑定一个，技能包含查询定义时必须绑定数据源。' })),
+    size: 'wide',
+    content: h('div', { class: 'form-stack' },
+      h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '基本信息'),
+        h('div', { class: 'form-grid' },
+          field('名称', input('name', { value: agent?.name ?? '', placeholder: '综合运营总控助手', maxlength: 80 })),
+          modelField),
+        field('职责说明', input('description', {
+          value: agent?.description ?? '',
+          required: false,
+          maxlength: 300,
+          placeholder: '一句话说明这位专家擅长什么，供总控智能体路由决策',
+        }), { optional: '可选', hint: '留空时自动截取系统指令前 120 字作为路由描述。' }),
+        field('系统指令', textarea('instructions', agent?.instructions ?? '', { rows: 4, maxlength: 4000, placeholder: '描述智能体的角色、回答范围和约束' }))),
+      h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '可委派领域专家（子智能体）'),
+        h('p', { class: 'field-hint', style: { marginTop: '-6px' } }, '勾选后，本智能体将作为总控，按业务问题实时调度所选专家协同完成任务。每位专家独立使用其自身绑定的模型、技能与权限。'),
+        subAgentList),
+      builtinCatalog.length ? h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '内置基础工具'),
+        h('p', { class: 'field-hint', style: { marginTop: '-6px' } }, '平台自带的纯计算与格式化工具，不连接外部系统，草稿试跑同样可用。'),
+        builtinList) : null,
+      h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '技能与能力授权'),
+        h('div', { class: 'grant-picker' }, filter, groups,
+          data.capabilities.length ? null : h('div', { class: 'grant-count' }, '还没有登记能力，可先在能力接入中登记。'), count),
+        h('p', { class: 'field-hint' }, '技能版本单选，能力可多选；数据库类能力最多绑定一个，技能包含查询定义时必须绑定数据源。'))),
     onSubmit: async form => {
       const payload = {
-        name: form.get('name'), instructions: form.get('instructions'), releaseId: form.get('releaseId'),
+        name: form.get('name'),
+        description: (form.get('description') ?? '').trim(),
+        instructions: form.get('instructions'),
+        releaseId: form.get('releaseId'),
         capabilityIds: form.getAll('capabilityIds'),
+        builtinTools: form.getAll('builtinTools'),
+        subAgentIds: form.getAll('subAgentIds'),
+        modelProfileId: form.get('modelProfileId') ?? '',
       };
       if (editing) {
         await api('/agents/' + encodeURIComponent(agent.id), { method: 'PUT', body: payload });
@@ -130,6 +247,22 @@ function releaseName(data, releaseId) {
   return release ? release.name : releaseId;
 }
 
+function modelInfo(data, modelProfileId) {
+  const globalName = data.modelLabel || data.model || data.mode || '默认模型';
+  if (!modelProfileId) {
+    return { label: '全局默认', sub: globalName, detail: `跟随全局默认（当前：${globalName}）`, tone: 'neutral', custom: false };
+  }
+  if (modelProfileId === '__demo__') {
+    return { label: '离线演示', sub: 'DEMO', detail: '离线演示模型（DEMO）', tone: 'warn', custom: true };
+  }
+  const profile = (data.modelProfiles ?? []).find(item => item.id === modelProfileId);
+  if (profile) {
+    const protocol = profile.mode === 'OPENAI' ? 'OpenAI 兼容' : 'DashScope';
+    return { label: profile.name, sub: profile.modelName, detail: `${protocol} · ${profile.modelName}`, tone: 'info', custom: true };
+  }
+  return { label: '已失效', sub: modelProfileId.slice(0, 8), detail: `模型配置已移除（${modelProfileId}）`, tone: 'err', custom: true };
+}
+
 export function AgentsList(el, ctx) {
   const canBuild = ctx.can('build');
   if (canBuild) {
@@ -153,23 +286,49 @@ export function AgentsList(el, ctx) {
     }
     const query = state.query.trim().toLowerCase();
     const list = data.agents.filter(agent => !query || agent.name.toLowerCase().includes(query));
-    const table = h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, '名称'), h('th', {}, '技能版本'), h('th', {}, '能力'), h('th', { class: 'cell-actions' }, '操作'))),
-      h('tbody', {}, list.map(agent => h('tr', {},
-        h('td', {}, h('a', { class: 'cell-main truncate', href: '#/agents/' + agent.id }, agent.name),
-          h('div', { class: 'cell-sub truncate' }, agent.instructions)),
-        h('td', {}, h('span', { class: 'mono' }, releaseName(data, agent.releaseId)), h('div', { class: 'cell-sub' }, SHORT(agent.releaseId))),
-        h('td', {}, agent.capabilityIds.length
-          ? h('div', { class: 'item-title' }, agent.capabilityIds.map(id => {
-            const capability = data.capabilities.find(item => item.id === id);
-            return capability ? kindTag(capability.kind) : tag(id, 'neutral');
-          }))
-          : h('span', { class: 'muted' }, '未绑定')),
-        h('td', { class: 'cell-actions' }, h('button', {
-          class: 'btn sm secondary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }),
-        }, icon('play', 13), '运行'),
-        canBuild && h('button', { class: 'btn sm secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
-        canBuild && h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, agent, () => ctx.rerender()) }, '删除'))))));
+    const table = h('table', { class: 'table agent-table' },
+      h('colgroup', {},
+        h('col', {}),
+        h('col', { style: { width: '200px' } }),
+        h('col', { style: { width: '140px' } }),
+        h('col', { style: { width: '190px' } }),
+        h('col', { style: { width: '215px' } })),
+      h('thead', {}, h('tr', {},
+        h('th', {}, '名称'),
+        h('th', {}, '技能版本'),
+        h('th', {}, '模型'),
+        h('th', {}, '能力'),
+        h('th', { class: 'cell-actions' }, '操作'))),
+      h('tbody', {}, list.map(agent => {
+        const skillName = releaseName(data, agent.releaseId);
+        const version = versionTag(agent.releaseId, skillName);
+        const model = modelInfo(data, agent.modelProfileId);
+        return h('tr', {},
+          h('td', {},
+            h('a', { class: 'cell-main truncate', href: '#/agents/' + agent.id }, agent.name),
+            h('div', { class: 'cell-sub truncate', title: agent.description || agent.instructions }, agent.description || agent.instructions)),
+          h('td', { class: 'cell-nowrap' },
+            h('div', { class: 'mono cell-skill truncate', title: skillName }, skillName),
+            h('div', { class: 'cell-sub mono', title: agent.releaseId }, version)),
+          h('td', { class: 'cell-nowrap' },
+            h('span', { class: 'badge', 'data-tone': model.tone, title: model.detail }, model.label),
+            model.sub && h('div', { class: 'cell-sub truncate mono', title: model.detail }, model.sub)),
+          h('td', {}, (agent.capabilityIds.length || agent.builtinTools?.length || agent.subAgentIds?.length)
+            ? h('div', { class: 'cap-tags' }, [
+              ...agent.capabilityIds.map(id => {
+                const capability = data.capabilities.find(item => item.id === id);
+                return capability ? kindTag(capability.kind) : tag(id, 'neutral');
+              }),
+              agent.builtinTools?.length ? tag(`内置 ×${agent.builtinTools.length}`, 'accent') : null,
+              agent.subAgentIds?.length ? tag(`专家 ×${agent.subAgentIds.length}`, 'info') : null,
+            ])
+            : h('span', { class: 'muted' }, '未绑定')),
+          h('td', { class: 'cell-actions' }, h('button', {
+            class: 'btn sm secondary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }),
+          }, icon('play', 13), '运行'),
+          canBuild && h('button', { class: 'btn sm secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
+          canBuild && h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, agent, () => ctx.rerender()) }, '删除')));
+      })));
     cardBody.replaceChildren(h('div', { class: 'table-wrap' }, table));
     if (!list.length) cardBody.replaceChildren(empty('search', '没有匹配的智能体', '调整搜索关键词。'));
   }
@@ -196,8 +355,11 @@ export function AgentDetail(el, ctx, [id]) {
   const totalRuns = data.runs.filter(run => run.agentId === agent.id).length;
 
   const instructionCard = h('section', { class: 'card' },
-    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '系统指令')),
-    h('div', { class: 'card-body' }, h('p', { class: 'detail-desc' }, agent.instructions)));
+    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '职责与系统指令')),
+    h('div', { class: 'card-body' },
+      agent.description ? h('p', { class: 'item-desc', style: { marginBottom: '10px' } },
+        tag('路由职责', 'info'), ' ', agent.description) : null,
+      h('p', { class: 'detail-desc' }, agent.instructions)));
 
   const runsCard = h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '最近运行', h('span', { class: 'count' }, `${totalRuns} 次`))),
@@ -213,11 +375,29 @@ export function AgentDetail(el, ctx, [id]) {
     h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '技能版本')),
     h('div', { class: 'card-body' }, release
       ? h('div', {},
-        h('div', { class: 'item-title' }, h('a', { class: 'mono', href: '#/skills/' + encodeURIComponent(release.name) }, release.name)),
+        h('div', { class: 'item-title' },
+          h('a', { class: 'mono', href: '#/skills/' + encodeURIComponent(release.name) }, release.name),
+          tag(versionTag(release.id, release.name), 'neutral')),
         h('div', { class: 'item-desc mono', style: { marginTop: '6px' } }, release.id),
         h('div', { class: 'item-desc' }, '发布于 ', absoluteTime(release.publishedAt)),
         release.description && h('p', { class: 'item-desc', style: { marginTop: '10px' } }, release.description))
       : h('span', { class: 'muted' }, '版本不存在或已删除')));
+
+  const subAgents = (agent.subAgentIds ?? []).map(subId => data.agents.find(item => item.id === subId)
+    ?? { id: subId, name: subId, description: '智能体已删除或不可用', modelProfileId: '' });
+
+  const subAgentsCard = subAgents.length
+    ? h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '可委派领域专家', h('span', { class: 'count' }, `${subAgents.length} 位`))),
+      h('div', { class: 'card-body flush' }, h('div', { class: 'item-list' }, subAgents.map(sub => {
+        const subModel = modelInfo(data, sub.modelProfileId);
+        return h('a', { class: 'item', href: '#/agents/' + encodeURIComponent(sub.id) },
+          h('div', { class: 'item-body' },
+            h('div', { class: 'item-title' }, h('span', {}, sub.name), tag(subModel.label, subModel.tone)),
+            h('div', { class: 'item-desc truncate' }, sub.description || sub.instructions || '无描述')),
+          icon('chevronRight', 14));
+      }))))
+    : null;
 
   const capabilityCard = h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '允许调用的能力', h('span', { class: 'count' }, `${capabilities.length} 个`))),
@@ -226,12 +406,36 @@ export function AgentDetail(el, ctx, [id]) {
         h('div', { class: 'item-body' },
           h('div', { class: 'item-title' }, kindTag(capability.kind), h('span', { class: 'mono' }, capability.id)),
           h('div', { class: 'item-desc' }, capability.description || '无描述')))))
-      : alert('warn', '没有绑定能力，智能体只能依靠模型自身回答。')));
+      : (subAgents.length
+        ? h('div', { class: 'trace-empty' }, '该总控未直接绑定外部能力，通过委派领域专家完成任务。')
+        : alert('warn', '没有绑定能力，智能体只能依靠模型自身回答。'))));
+
+  const enabledBuiltin = (agent.builtinTools ?? []).map(groupId =>
+    (data.builtinTools ?? []).find(item => item.id === groupId)
+      ?? { id: groupId, name: groupId, description: '', toolNames: [] });
+
+  const builtinCard = h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '内置基础工具', h('span', { class: 'count' }, `${enabledBuiltin.length} 组`))),
+    h('div', { class: 'card-body flush' }, enabledBuiltin.length
+      ? h('div', { class: 'item-list' }, enabledBuiltin.map(group => h('div', { class: 'item' },
+        h('div', { class: 'item-body' },
+          h('div', { class: 'item-title' }, tag(group.name, 'accent'), group.description && h('span', { class: 'muted', style: { fontSize: '12px', fontWeight: '400' } }, group.description)),
+          group.toolNames.length ? h('div', { class: 'builtin-tools mono', style: { marginTop: '6px' } },
+            group.toolNames.map(name => h('span', { class: 'builtin-chip' }, name))) : null))))
+      : h('div', { class: 'trace-empty' }, '未启用内置基础工具')));
+
+  const model = modelInfo(data, agent.modelProfileId);
+  const modelCard = h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '使用模型')),
+    h('div', { class: 'card-body' },
+      h('div', { class: 'item-title' },
+        tag(model.label, model.tone)),
+      h('div', { class: 'item-desc mono', style: { marginTop: '6px' } }, model.detail)));
 
   el.append(h('div', { class: 'detail' },
     h('a', { class: 'back', href: '#/agents' }, icon('chevronLeft'), '智能体'),
     h('div', { class: 'detail-title-row' }, h('h2', { class: 'detail-title' }, agent.name)),
     h('div', { class: 'grid-2' },
-      h('div', { class: 'stack' }, instructionCard, runsCard),
-      h('div', { class: 'stack' }, releaseCard, capabilityCard))));
+      h('div', { class: 'stack' }, instructionCard, subAgentsCard, runsCard),
+      h('div', { class: 'stack' }, modelCard, releaseCard, builtinCard, capabilityCard))));
 }

@@ -4,6 +4,7 @@ import io.agenthub.runtime.tool.ToolBinding;
 import io.agenthub.runtime.tool.http.HttpRequestSpec;
 import io.agenthub.runtime.tool.http.HttpTool;
 import io.agenthub.server.credential.RuntimeCredentials;
+import io.agenthub.server.credential.SecretVault;
 import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.HttpDetail;
@@ -17,24 +18,27 @@ import org.springframework.stereotype.Component;
 
 /**
  * HTTP 能力单元。能力可以自带服务地址、方法、请求头与模板（{@link HttpDetail}），
- * 也可以只登记同源路径、沿用部署默认来源。凭据一律通过引用名在绑定时从部署配置解析，不进入能力记录。
+ * 也可以只登记同源路径、沿用部署默认来源。凭据支持 {@link SecretVault} 加密保存或引用部署环境变量。
  */
 @Component
 public class HttpConnections {
     private static final String DEMO_PATH = "/api/demo/report";
     private static final String API_KEY_HEADER = "X-API-Key";
+    private static final String SECRET_PREFIX = "capability:";
 
     private final URI origin;
     private final String token;
     private final Environment environment;
     private final RuntimeCredentials credentials;
+    private final SecretVault secretVault;
 
-    HttpConnections(RuntimeCredentials credentials, Environment environment,
+    HttpConnections(RuntimeCredentials credentials, SecretVault secretVault, Environment environment,
                     @Value("${agenthub.http-origin}") String origin) {
         this.origin = Connections.optionalUri(origin);
         this.token = credentials.httpToken();
         this.environment = environment;
         this.credentials = credentials;
+        this.secretVault = secretVault;
     }
 
     public boolean configured() {
@@ -43,6 +47,10 @@ public class HttpConnections {
 
     /** 校验并构造工具；演示路径指向本机服务的 /api/demo/report。 */
     public ToolBinding binding(Capability capability) {
+        return binding(capability, null);
+    }
+
+    public ToolBinding binding(Capability capability, String explicitSecret) {
         if ("demo".equals(capability.source()) && DEMO_PATH.equals(capability.operation())) {
             int port = environment.getRequiredProperty("local.server.port", Integer.class);
             return HttpTool.binding(capability.id(), capability.description(), Parameters.STATION,
@@ -54,19 +62,19 @@ public class HttpConnections {
             return HttpTool.binding(capability.id(), capability.description(), Parameters.STATION, origin,
                     capability.operation(), token);
         }
-        String[] auth = auth(capability.http());
+        String[] auth = auth(capability.id(), capability.http(), explicitSecret);
         return HttpTool.binding(capability.id(), capability.description(), spec(capability), auth[0], auth[1]);
     }
 
     /** 登记前的检查：配置合规、凭据可解析，并向服务地址探活一次。 */
-    public CapabilityConnections.Check check(Capability capability) {
+    public CapabilityConnections.Check check(Capability capability, String explicitSecret) {
         if (!"external".equals(capability.source())) return CapabilityConnections.Check.ok("使用内置演示数据，无需连接。");
         if (capability.http() == null) {
             if (origin == null) throw new IllegalArgumentException("请填写服务地址");
             HttpTool.binding("check", "检查", Parameters.STATION, origin, capability.operation(), token);
             return CapabilityConnections.Check.ok("使用部署默认 HTTP 来源 " + origin + "。");
         }
-        String[] auth = auth(capability.http());
+        String[] auth = auth(capability.id(), capability.http(), explicitSecret);
         HttpRequestSpec spec = spec(capability);
         HttpTool.binding("check", "检查", spec, auth[0], auth[1]);
         int status;
@@ -93,24 +101,38 @@ public class HttpConnections {
     }
 
     /** 按鉴权方式解析凭据，返回"鉴权头名、取值"。 */
-    private String[] auth(HttpDetail detail) {
+    private String[] auth(String capabilityId, HttpDetail detail, String explicitSecret) {
         String auth = detail.auth() == null || detail.auth().isBlank() ? "none" : detail.auth().toLowerCase(Locale.ROOT);
-        String secret = credentials.resolve(detail.credentialRef(), "HTTP");
+        String secret = resolveSecret(capabilityId, detail, explicitSecret, "none".equals(auth));
         switch (auth) {
             case "none" -> {
-                if (!secret.isEmpty()) throw new IllegalArgumentException("鉴权方式为「无」时不应填写凭据引用名");
+                if (!secret.isEmpty()) throw new IllegalArgumentException("鉴权方式为「无」时不应填写密钥或凭据引用名");
                 return new String[] {"", ""};
             }
             case "bearer" -> {
-                if (secret.isEmpty()) throw new IllegalArgumentException("Bearer 鉴权需要填写凭据引用名");
+                if (secret.isEmpty()) throw new IllegalArgumentException("Bearer 鉴权需要输入密钥或填写凭据引用名");
                 return new String[] {"Authorization", "Bearer " + secret};
             }
             case "apikey" -> {
-                if (secret.isEmpty()) throw new IllegalArgumentException("API Key 鉴权需要填写凭据引用名");
+                if (secret.isEmpty()) throw new IllegalArgumentException("API Key 鉴权需要输入密钥或填写凭据引用名");
                 return new String[] {API_KEY_HEADER, secret};
             }
             default -> throw new IllegalArgumentException("不支持的鉴权方式：" + detail.auth() + "，可选 none、bearer、apikey");
         }
+    }
+
+    private String resolveSecret(String capabilityId, HttpDetail detail, String explicitSecret, boolean authNone) {
+        if (explicitSecret != null && !explicitSecret.isBlank()) {
+            return explicitSecret.strip();
+        }
+        if (authNone) {
+            return detail.hasSecret() ? "<saved>" : credentials.resolve(detail.credentialRef(), "HTTP");
+        }
+        if (detail.hasSecret()) {
+            return secretVault.get(SECRET_PREFIX + capabilityId)
+                    .orElseThrow(() -> new IllegalStateException("已保存的 HTTP 密钥不存在，请重新编辑该能力并输入密钥"));
+        }
+        return credentials.resolve(detail.credentialRef(), "HTTP");
     }
 
     private static String describeParameters(HttpRequestSpec spec) {
