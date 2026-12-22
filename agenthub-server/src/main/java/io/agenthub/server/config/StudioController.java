@@ -9,7 +9,8 @@ import io.agenthub.server.plugin.BuiltinToolCatalog;
 import io.agenthub.server.plugin.BuiltinToolCatalog.BuiltinToolGroup;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.CapabilityService.Capability;
-import io.agenthub.server.security.AuthFilter;
+import io.agenthub.server.security.AccessControl;
+import io.agenthub.server.security.AccessControl.Actor;
 import io.agenthub.server.security.AuthService;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.skill.SkillService.DraftSummary;
@@ -30,16 +31,18 @@ class StudioController {
     private final SkillService skills;
     private final AgentService agents;
     private final ExecutionService execution;
+    private final AuthService auth;
 
     StudioController(ModelSettingsService modelSettings, CapabilityService capabilities,
                      BuiltinToolCatalog builtinTools, SkillService skills,
-                     AgentService agents, ExecutionService execution) {
+                     AgentService agents, ExecutionService execution, AuthService auth) {
         this.modelSettings = modelSettings;
         this.capabilities = capabilities;
         this.builtinTools = builtinTools;
         this.skills = skills;
         this.agents = agents;
         this.execution = execution;
+        this.auth = auth;
     }
 
     @GetMapping("/health")
@@ -50,18 +53,18 @@ class StudioController {
     @GetMapping("/studio")
     Overview overview(HttpServletRequest request) {
         var status = modelSettings.status();
-        var user = (AuthService.UserInfo) request.getAttribute(AuthFilter.USER_ATTR);
-        var runs = user != null && "VIEWER".equals(user.role())
-                ? execution.recentForOwner(user.id())
-                : execution.recent();
+        Actor actor = AccessControl.actor(request);
+        var runs = actor.isAdmin() ? execution.recent() : execution.recentForOwner(actor.userId());
+        var users = (actor.authEnabled() && !actor.isViewer()) ? auth.listActiveDirectory() : List.<AuthService.UserBrief>of();
         return new Overview(status.mode(), status.modelName(), status.activeLabel(), status.overridden(),
-                capabilities.configuredSources(), status.profiles(), builtinTools.list(), capabilities.list(),
-                skills.draftSummaries(), skills.releases(), agents.list(), runs);
+                capabilities.configuredSources(), status.profiles(), builtinTools.list(),
+                capabilities.listFor(actor), skills.draftSummariesFor(actor), skills.releasesFor(actor),
+                agents.listFor(actor), runs, users);
     }
 
     record Overview(String mode, String model, String modelLabel, boolean modelOverridden,
                     Map<String, Boolean> externalSources, List<ModelProfile> modelProfiles,
                     List<BuiltinToolGroup> builtinTools, List<Capability> capabilities,
                     List<DraftSummary> drafts, List<ReleaseSummary> releases,
-                    List<Agent> agents, List<RunSummary> runs) {}
+                    List<Agent> agents, List<RunSummary> runs, List<AuthService.UserBrief> users) {}
 }

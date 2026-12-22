@@ -3,6 +3,9 @@ package io.agenthub.server.agent;
 import io.agenthub.runtime.policy.RunPolicy;
 import io.agenthub.server.plugin.BuiltinToolCatalog;
 import io.agenthub.server.plugin.CapabilityService;
+import io.agenthub.server.security.AccessControl;
+import io.agenthub.server.security.AccessControl.Actor;
+import io.agenthub.server.security.AuthService;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.storage.Catalog;
 import java.util.HashMap;
@@ -22,43 +25,70 @@ public class AgentService {
     private final CapabilityService capabilities;
     private final BuiltinToolCatalog builtinTools;
     private final ModelProfileLookup modelProfiles;
+    private final AuthService auth;
 
     AgentService(Catalog catalog, SkillService skills, CapabilityService capabilities,
-                 BuiltinToolCatalog builtinTools, ModelProfileLookup modelProfiles) {
+                 BuiltinToolCatalog builtinTools, ModelProfileLookup modelProfiles,
+                 AuthService auth) {
         this.catalog = catalog;
         this.skills = skills;
         this.capabilities = capabilities;
         this.builtinTools = builtinTools;
         this.modelProfiles = modelProfiles;
+        this.auth = auth;
     }
 
     Agent create(String name, String instructions, String releaseId, List<String> ids,
                  List<String> builtinToolIds, String modelProfileId,
-                 String description, List<String> subAgentIds) {
+                 String description, List<String> subAgentIds,
+                 String visibility, List<String> allowedUserIds, List<String> allowedRoles,
+                 Actor actor) {
+        String ownerId = actor.authEnabled() ? actor.userId() : "";
+        String vis = AccessControl.normalizeAgentVisibility(visibility, actor.authEnabled());
+        List<String> users = AccessControl.RESTRICTED.equals(vis)
+                ? AccessControl.normalizeAllowedUsers(allowedUserIds) : List.of();
+        List<String> roles = AccessControl.RESTRICTED.equals(vis)
+                ? AccessControl.normalizeAllowedRoles(allowedRoles) : List.of();
         var agent = new Agent(UUID.randomUUID().toString(), name, instructions, releaseId,
                 grants(ids), builtinTools.validateIds(builtinToolIds), normalizeModelId(modelProfileId),
-                normalizeDescription(description), normalizeSubAgents(subAgentIds));
-        check(agent);
+                normalizeDescription(description), normalizeSubAgents(subAgentIds),
+                ownerId, vis, users, roles);
+        check(agent, actor);
         catalog.insert(AGENTS, agent.id(), agent);
         return agent;
     }
 
-    /** 修改已登记的智能体：标识不变，名称、指令、职责说明、技能版本、能力授权、内置工具、模型配置和子智能体重新校验后覆盖。 */
+    /** 修改已登记的智能体：标识与归属人不变，其余内容重新校验后覆盖。 */
     Agent update(String id, String name, String instructions, String releaseId,
                  List<String> ids, List<String> builtinToolIds, String modelProfileId,
-                 String description, List<String> subAgentIds) {
-        catalog.require(AGENTS, id);
+                 String description, List<String> subAgentIds,
+                 String visibility, List<String> allowedUserIds, List<String> allowedRoles,
+                 Actor actor) {
+        Agent existing = catalog.require(AGENTS, id);
+        AccessControl.requireManageable(actor, existing.ownerId(), "无权修改其他用户的智能体");
+        String nextVis = (visibility == null || visibility.isBlank())
+                ? existing.visibility()
+                : AccessControl.normalizeAgentVisibility(visibility, actor.authEnabled());
+        List<String> nextUsers = AccessControl.RESTRICTED.equals(nextVis)
+                ? (allowedUserIds != null ? AccessControl.normalizeAllowedUsers(allowedUserIds) : existing.allowedUserIds())
+                : List.of();
+        List<String> nextRoles = AccessControl.RESTRICTED.equals(nextVis)
+                ? (allowedRoles != null ? AccessControl.normalizeAllowedRoles(allowedRoles) : existing.allowedRoles())
+                : List.of();
         var agent = new Agent(id, name, instructions, releaseId,
                 grants(ids), builtinTools.validateIds(builtinToolIds), normalizeModelId(modelProfileId),
-                normalizeDescription(description), normalizeSubAgents(subAgentIds));
-        check(agent);
+                normalizeDescription(description), normalizeSubAgents(subAgentIds),
+                existing.ownerId(), nextVis, nextUsers, nextRoles);
+        checkNarrowingForParents(existing, agent, actor);
+        check(agent, actor);
         catalog.update(AGENTS, id, agent);
         return agent;
     }
 
     /** 删除智能体。历史运行保存的是当时的配置快照，不受删除影响；若正被其他总控智能体委派使用则禁止删除。 */
-    void delete(String id) {
-        catalog.require(AGENTS, id);
+    void delete(String id, Actor actor) {
+        Agent existing = catalog.require(AGENTS, id);
+        AccessControl.requireManageable(actor, existing.ownerId(), "无权删除其他用户的智能体");
         List<String> parents = referencingSubAgent(id);
         if (!parents.isEmpty()) {
             throw new IllegalArgumentException("智能体正被以下总控智能体委派使用，无法删除：" + String.join("、", parents));
@@ -73,10 +103,26 @@ public class AgentService {
                 .map(Agent::name).toList();
     }
 
+    /** 引用了某个能力的其他用户的智能体名称。 */
+    public List<String> referencingByOtherOwners(String capabilityId, String ownerId) {
+        return list().stream()
+                .filter(agent -> agent.capabilityIds() != null && agent.capabilityIds().contains(capabilityId))
+                .filter(agent -> !AccessControl.sameOwner(agent.ownerId(), ownerId))
+                .map(Agent::name).toList();
+    }
+
     /** 引用了某个技能发布版本的智能体名称，用于在删除版本前确认没有悬空引用。 */
     public List<String> referencingRelease(String releaseId) {
         return list().stream()
                 .filter(agent -> releaseId.equals(agent.releaseId()))
+                .map(Agent::name).toList();
+    }
+
+    /** 引用了某个技能发布版本的其他用户的智能体名称。 */
+    public List<String> referencingReleaseByOtherOwners(String releaseId, String ownerId) {
+        return list().stream()
+                .filter(agent -> releaseId.equals(agent.releaseId()))
+                .filter(agent -> !AccessControl.sameOwner(agent.ownerId(), ownerId))
                 .map(Agent::name).toList();
     }
 
@@ -96,14 +142,32 @@ public class AgentService {
                 .map(Agent::name).toList();
     }
 
-    private void check(Agent agent) {
+    private void checkNarrowingForParents(Agent existing, Agent candidate, Actor actor) {
+        if (!actor.authEnabled() || AccessControl.SHARED.equals(candidate.visibility())) return;
+        Map<String, String> roleByUser = new HashMap<>();
+        for (AuthService.UserInfo user : auth.listUsers()) {
+            roleByUser.put(user.id(), user.role());
+        }
+        for (Agent parent : list()) {
+            if (parent.id().equals(existing.id()) || !parent.subAgentIds().contains(existing.id())) continue;
+            if (AccessControl.sameOwner(parent.ownerId(), existing.ownerId())) continue;
+            if (parent.ownerId().isBlank()) continue;
+            String parentRole = roleByUser.getOrDefault(parent.ownerId(), "BUILDER");
+            Actor parentOwner = new Actor(parent.ownerId(), "", parentRole, true);
+            if (!canUse(candidate, parentOwner)) {
+                throw new IllegalArgumentException("该智能体正被其他用户的总控智能体「" + parent.name() + "」委派使用，无法收紧可见范围");
+            }
+        }
+    }
+
+    private void check(Agent agent, Actor actor) {
         checkText(agent.name(), 80, "Agent 名称须为 1 至 80 字符");
         checkText(agent.instructions(), 4000, "系统指令须为 1 至 4000 字符");
         if (agent.description().length() > 300) {
             throw new IllegalArgumentException("职责说明不能超过 300 字符");
         }
-        var release = skills.requireRelease(agent.releaseId());
-        var granted = agent.capabilityIds().stream().map(capabilities::require).toList();
+        var release = skills.requireReadableRelease(agent.releaseId(), actor);
+        var granted = agent.capabilityIds().stream().map(id -> capabilities.requireReadable(id, actor)).toList();
         long sources = granted.stream().filter(capabilities::isDataSource).count();
         if (sources > 1) throw new IllegalArgumentException("一个 Agent 最多绑定一个数据源能力");
         if (sources == 0 && !release.pack().queries().isEmpty()) {
@@ -112,10 +176,19 @@ public class AgentService {
         if (!agent.modelProfileId().isEmpty() && !modelProfiles.exists(agent.modelProfileId())) {
             throw new IllegalArgumentException("指定的模型配置不存在，请重新选择");
         }
-        checkSubAgents(agent);
+        if (AccessControl.RESTRICTED.equals(agent.visibility()) && actor.authEnabled()
+                && !agent.allowedUserIds().isEmpty()) {
+            Set<String> validUsers = auth.existingUserIds();
+            for (String userId : agent.allowedUserIds()) {
+                if (!validUsers.contains(userId)) {
+                    throw new IllegalArgumentException("授权用户不存在：" + userId);
+                }
+            }
+        }
+        checkSubAgents(agent, actor);
     }
 
-    private void checkSubAgents(Agent candidate) {
+    private void checkSubAgents(Agent candidate, Actor actor) {
         List<String> subIds = candidate.subAgentIds();
         if (subIds.isEmpty()) return;
         RunPolicy.validateSubAgents(subIds);
@@ -123,7 +196,7 @@ public class AgentService {
             if (candidate.id().equals(subId)) {
                 throw new IllegalArgumentException("智能体不能委派给自己");
             }
-            catalog.require(AGENTS, subId);
+            requireUsable(subId, actor);
         }
         Map<String, List<String>> graph = new HashMap<>();
         for (Agent existing : list()) {
@@ -171,12 +244,28 @@ public class AgentService {
         return List.copyOf(ids);
     }
 
+    public boolean canUse(Agent agent, Actor actor) {
+        return AccessControl.canUseAgent(actor, agent.ownerId(), agent.visibility(),
+                agent.allowedUserIds(), agent.allowedRoles());
+    }
+
     public Agent require(String id) {
         return catalog.require(AGENTS, id);
     }
 
+    public Agent requireUsable(String id, Actor actor) {
+        Agent agent = require(id);
+        AccessControl.requireUsable(actor, agent.ownerId(), agent.visibility(),
+                agent.allowedUserIds(), agent.allowedRoles(), "无权使用该智能体");
+        return agent;
+    }
+
     public List<Agent> list() {
         return catalog.list(AGENTS);
+    }
+
+    public List<Agent> listFor(Actor actor) {
+        return list().stream().filter(agent -> canUse(agent, actor)).toList();
     }
 
     private static void checkText(String value, int max, String message) {
@@ -185,27 +274,43 @@ public class AgentService {
 
     public record Agent(String id, String name, String instructions, String releaseId,
                         List<String> capabilityIds, List<String> builtinTools, String modelProfileId,
-                        String description, List<String> subAgentIds) {
+                        String description, List<String> subAgentIds,
+                        String ownerId, String visibility,
+                        List<String> allowedUserIds, List<String> allowedRoles) {
         public Agent {
             capabilityIds = capabilityIds == null ? List.of() : List.copyOf(capabilityIds);
             builtinTools = builtinTools == null ? List.of() : List.copyOf(builtinTools);
             modelProfileId = modelProfileId == null ? "" : modelProfileId.strip();
             description = description == null ? "" : description.strip();
             subAgentIds = subAgentIds == null ? List.of() : List.copyOf(subAgentIds);
+            ownerId = AccessControl.defaultStoredOwner(ownerId);
+            visibility = AccessControl.defaultStoredVisibility(visibility);
+            allowedUserIds = allowedUserIds == null ? List.of() : List.copyOf(allowedUserIds);
+            allowedRoles = allowedRoles == null ? List.of() : List.copyOf(allowedRoles);
         }
 
         public Agent(String id, String name, String instructions, String releaseId, List<String> capabilityIds) {
-            this(id, name, instructions, releaseId, capabilityIds, List.of(), "", "", List.of());
+            this(id, name, instructions, releaseId, capabilityIds, List.of(), "", "", List.of(),
+                    "", AccessControl.SHARED, List.of(), List.of());
         }
 
         public Agent(String id, String name, String instructions, String releaseId,
                      List<String> capabilityIds, List<String> builtinTools) {
-            this(id, name, instructions, releaseId, capabilityIds, builtinTools, "", "", List.of());
+            this(id, name, instructions, releaseId, capabilityIds, builtinTools, "", "", List.of(),
+                    "", AccessControl.SHARED, List.of(), List.of());
         }
 
         public Agent(String id, String name, String instructions, String releaseId,
                      List<String> capabilityIds, List<String> builtinTools, String modelProfileId) {
-            this(id, name, instructions, releaseId, capabilityIds, builtinTools, modelProfileId, "", List.of());
+            this(id, name, instructions, releaseId, capabilityIds, builtinTools, modelProfileId, "", List.of(),
+                    "", AccessControl.SHARED, List.of(), List.of());
+        }
+
+        public Agent(String id, String name, String instructions, String releaseId,
+                     List<String> capabilityIds, List<String> builtinTools, String modelProfileId,
+                     String description, List<String> subAgentIds) {
+            this(id, name, instructions, releaseId, capabilityIds, builtinTools, modelProfileId,
+                    description, subAgentIds, "", AccessControl.SHARED, List.of(), List.of());
         }
 
         public String routingDescription() {

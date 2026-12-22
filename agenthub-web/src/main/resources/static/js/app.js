@@ -7,7 +7,7 @@ import { SkillsList, SkillDetail } from './views/skills.js';
 import { AgentsList, AgentDetail } from './views/agents.js';
 import { Capabilities } from './views/capabilities.js';
 import { EvalsList, EvalRunDetail } from './views/evals.js';
-import { renderLogin, AdminView } from './views/auth.js';
+import { renderLogin, AdminView, openChangePasswordDrawer } from './views/auth.js';
 
 const ROUTES = [
   { pattern: /^\/chat$/, nav: '/chat', title: '对话', subtitle: '与智能体进行多轮交互式问答，支持实时流式输出与图表展示', view: ChatWorkbench },
@@ -38,12 +38,27 @@ const ctx = {
   store,
   get data() { return store.data; },
   auth: () => authState,
+  authEnabled: () => Boolean(authState.enabled),
+  user: () => authState.user,
   can(perm) {
     if (!authState.enabled) return true;
     const role = authState.user?.role;
     if (role === 'ADMIN') return true;
     if (perm === 'build') return role === 'BUILDER';
     return false;
+  },
+  canManage(resource) {
+    if (!authState.enabled) return true;
+    const user = authState.user;
+    if (!user) return false;
+    if (user.role === 'ADMIN') return true;
+    return user.role === 'BUILDER' && Boolean(resource?.ownerId) && resource.ownerId === user.id;
+  },
+  ownerLabel(ownerId) {
+    if (!ownerId) return '系统共享';
+    if (authState.user?.id === ownerId) return '我';
+    const found = (store.data?.users ?? []).find(u => u.id === ownerId);
+    return found ? (found.displayName || found.username) : '团队成员';
   },
   load: () => store.load(),
   navigate(path) { if (currentPath() === path) render(); else location.hash = '#' + path; },
@@ -502,6 +517,9 @@ document.getElementById('sys-model-row').addEventListener('click', () => {
     return;
   }
   openModelSettings(ctx).catch(failure => toast(failure.message, 'error'));
+});
+document.getElementById('btn-password').addEventListener('click', () => {
+  openChangePasswordDrawer();
 });
 document.getElementById('btn-logout').addEventListener('click', async () => {
   try { await api('/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }

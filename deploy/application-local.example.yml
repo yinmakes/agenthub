@@ -17,3 +17,15 @@ agenthub:
     password: ""
     # 技能未定义查询时，是否允许 Agent 使用 db_query 自由只读查询
     adhoc: false
+  # 生产环境建议关闭演示数据注入
+  # demo:
+  #   enabled: false
+  # 开启多用户登录、RBAC 与资源归属隔离
+  # auth:
+  #   enabled: true
+  #   admin-user: admin
+  #   admin-password: "ChangeMeStrongPass!"
+  #   session-hours: 24
+  #   login-max-attempts: 5
+  #   login-window-minutes: 15
+  #   login-lock-minutes: 15

@@ -1,7 +1,7 @@
 /* 智能体：列表、详情与新建、编辑抽屉。 */
 import { api } from '../api.js';
 import {
-  h, icon, tag, kindTag, relativeTime, absoluteTime, badge, drawer, confirmDialog, field, select, input, textarea, empty, notFound, alert, toast,
+  h, icon, tag, kindTag, visibilityTag, relativeTime, absoluteTime, badge, drawer, confirmDialog, field, select, input, textarea, empty, notFound, alert, toast,
 } from '../ui.js';
 
 const GRANT_KEY = 'agenthub.agent.grants';
@@ -167,6 +167,36 @@ function openEditor(ctx, agent) {
     }))
     : h('div', { class: 'field-hint' }, '暂无其他可委派的智能体，先创建领域专家后即可挂载到总控下。');
 
+  const authEnabled = ctx.authEnabled();
+  const initialVis = editing ? (agent.visibility || 'SHARED') : (authEnabled ? 'PRIVATE' : 'SHARED');
+  const visWrap = select('visibility', [
+    ['PRIVATE', '私有（仅自己与管理员可见）'],
+    ['SHARED', '团队共享（所有成员可用）'],
+    ['RESTRICTED', '指定授权（按角色或成员开放）'],
+  ], initialVis, { required: false });
+  const visSelect = visWrap.querySelector('select');
+  const selectedRoles = new Set(editing ? (agent.allowedRoles ?? []) : []);
+  const selectedUsers = new Set(editing ? (agent.allowedUserIds ?? []) : []);
+  const roleChecks = [['BUILDER', '构建者（BUILDER）'], ['VIEWER', '使用者（VIEWER）']].map(([role, label]) =>
+    h('label', { class: 'check' },
+      h('input', { type: 'checkbox', name: 'allowedRoles', value: role, checked: selectedRoles.has(role) }),
+      h('span', { class: 'check-id' }, role),
+      h('span', { class: 'check-desc' }, label)));
+  const directoryUsers = (data.users ?? []).filter(u => u.role !== 'ADMIN' && u.id !== ctx.user()?.id);
+  const userChecks = directoryUsers.map(u =>
+    h('label', { class: 'check' },
+      h('input', { type: 'checkbox', name: 'allowedUserIds', value: u.id, checked: selectedUsers.has(u.id) }),
+      h('span', { class: 'check-id' }, u.displayName || u.username),
+      h('span', { class: 'check-desc mono' }, `${u.username} · ${u.role}`)));
+  const grantAccessBox = h('div', { class: 'check-list grant-groups', hidden: initialVis !== 'RESTRICTED', style: { marginTop: '8px' } },
+    h('section', { class: 'check-group' }, h('h3', { class: 'check-group-title' }, '授权角色'), roleChecks),
+    userChecks.length
+      ? h('section', { class: 'check-group' }, h('h3', { class: 'check-group-title' }, '授权成员'), userChecks)
+      : h('div', { class: 'grant-count' }, '暂无可单独授权的其他非管理员成员。'));
+  visSelect.addEventListener('change', () => {
+    grantAccessBox.hidden = visSelect.value !== 'RESTRICTED';
+  });
+
   drawer({
     title: editing ? '编辑智能体' : '新建智能体',
     description: editing
@@ -187,6 +217,10 @@ function openEditor(ctx, agent) {
           placeholder: '一句话说明这位专家擅长什么，供总控智能体路由决策',
         }), { optional: '可选', hint: '留空时自动截取系统指令前 120 字作为路由描述。' }),
         field('系统指令', textarea('instructions', agent?.instructions ?? '', { rows: 4, maxlength: 4000, placeholder: '描述智能体的角色、回答范围和约束' }))),
+      authEnabled ? h('div', { class: 'form-section' },
+        h('h3', { class: 'section-title' }, '可见性与使用授权'),
+        field('可见范围', visWrap, { hint: '私有仅归属人与管理员可用；指定授权可按角色或成员精准开放对话与运行权限。' }),
+        grantAccessBox) : null,
       h('div', { class: 'form-section' },
         h('h3', { class: 'section-title' }, '可委派领域专家（子智能体）'),
         h('p', { class: 'field-hint', style: { marginTop: '-6px' } }, '勾选后，本智能体将作为总控，按业务问题实时调度所选专家协同完成任务。每位专家独立使用其自身绑定的模型、技能与权限。'),
@@ -201,6 +235,7 @@ function openEditor(ctx, agent) {
           data.capabilities.length ? null : h('div', { class: 'grant-count' }, '还没有登记能力，可先在能力接入中登记。'), count),
         h('p', { class: 'field-hint' }, '技能版本单选，能力可多选；数据库类能力最多绑定一个，技能包含查询定义时必须绑定数据源。'))),
     onSubmit: async form => {
+      const vis = authEnabled ? (form.get('visibility') || initialVis) : undefined;
       const payload = {
         name: form.get('name'),
         description: (form.get('description') ?? '').trim(),
@@ -210,6 +245,11 @@ function openEditor(ctx, agent) {
         builtinTools: form.getAll('builtinTools'),
         subAgentIds: form.getAll('subAgentIds'),
         modelProfileId: form.get('modelProfileId') ?? '',
+        ...(authEnabled ? {
+          visibility: vis,
+          allowedRoles: vis === 'RESTRICTED' ? form.getAll('allowedRoles') : [],
+          allowedUserIds: vis === 'RESTRICTED' ? form.getAll('allowedUserIds') : [],
+        } : {}),
       };
       if (editing) {
         await api('/agents/' + encodeURIComponent(agent.id), { method: 'PUT', body: payload });
@@ -305,8 +345,11 @@ export function AgentsList(el, ctx) {
         const model = modelInfo(data, agent.modelProfileId);
         return h('tr', {},
           h('td', {},
-            h('a', { class: 'cell-main truncate', href: '#/agents/' + agent.id }, agent.name),
-            h('div', { class: 'cell-sub truncate', title: agent.description || agent.instructions }, agent.description || agent.instructions)),
+            h('div', { class: 'item-title' },
+              h('a', { class: 'cell-main truncate', href: '#/agents/' + agent.id }, agent.name),
+              ctx.authEnabled() ? visibilityTag(agent.visibility) : null),
+            h('div', { class: 'cell-sub truncate', title: agent.description || agent.instructions },
+              (ctx.authEnabled() ? `${ctx.ownerLabel(agent.ownerId)} · ` : '') + (agent.description || agent.instructions))),
           h('td', { class: 'cell-nowrap' },
             h('div', { class: 'mono cell-skill truncate', title: skillName }, skillName),
             h('div', { class: 'cell-sub mono', title: agent.releaseId }, version)),
@@ -326,8 +369,8 @@ export function AgentsList(el, ctx) {
           h('td', { class: 'cell-actions' }, h('button', {
             class: 'btn sm secondary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }),
           }, icon('play', 13), '运行'),
-          canBuild && h('button', { class: 'btn sm secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
-          canBuild && h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, agent, () => ctx.rerender()) }, '删除')));
+          ctx.canManage(agent) && h('button', { class: 'btn sm secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
+          ctx.canManage(agent) && h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, agent, () => ctx.rerender()) }, '删除')));
       })));
     cardBody.replaceChildren(h('div', { class: 'table-wrap' }, table));
     if (!list.length) cardBody.replaceChildren(empty('search', '没有匹配的智能体', '调整搜索关键词。'));
@@ -340,10 +383,10 @@ export function AgentDetail(el, ctx, [id]) {
   const agent = data.agents.find(item => item.id === id);
   if (!agent) { el.append(notFound('这个智能体', '#/agents', '智能体列表')); return; }
   ctx.setTitle('智能体详情', agent.name);
-  const canBuild = ctx.can('build');
+  const canManage = ctx.canManage(agent);
   ctx.setActions(
     h('button', { class: 'btn primary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }) }, icon('play'), '运行'),
-    ...(canBuild ? [
+    ...(canManage ? [
       h('button', { class: 'btn secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
       h('button', { class: 'btn ghost', onclick: () => remove(ctx, agent, () => ctx.navigate('/agents')) }, '删除'),
     ] : []));
@@ -432,10 +475,31 @@ export function AgentDetail(el, ctx, [id]) {
         tag(model.label, model.tone)),
       h('div', { class: 'item-desc mono', style: { marginTop: '6px' } }, model.detail)));
 
+  const accessCard = ctx.authEnabled()
+    ? h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '访问权限')),
+      h('div', { class: 'card-body' },
+        h('div', { class: 'item-title' },
+          visibilityTag(agent.visibility),
+          h('span', { class: 'muted', style: { fontSize: '12px' } }, `归属：${ctx.ownerLabel(agent.ownerId)}`)),
+        agent.visibility === 'RESTRICTED'
+          ? h('div', { class: 'item-desc', style: { marginTop: '8px' } },
+            (agent.allowedRoles?.length ? `授权角色：${agent.allowedRoles.join('、')}` : ''),
+            (agent.allowedRoles?.length && agent.allowedUserIds?.length ? ' · ' : ''),
+            (agent.allowedUserIds?.length
+              ? `授权成员：${agent.allowedUserIds.map(uid => ctx.ownerLabel(uid)).join('、')}`
+              : ''),
+            (!agent.allowedRoles?.length && !agent.allowedUserIds?.length ? '暂未指定其他授权角色或成员，仅归属人与管理员可用。' : ''))
+          : null))
+    : null;
+
   el.append(h('div', { class: 'detail' },
     h('a', { class: 'back', href: '#/agents' }, icon('chevronLeft'), '智能体'),
-    h('div', { class: 'detail-title-row' }, h('h2', { class: 'detail-title' }, agent.name)),
+    h('div', { class: 'detail-title-row' },
+      h('div', { class: 'item-title' },
+        h('h2', { class: 'detail-title' }, agent.name),
+        ctx.authEnabled() ? visibilityTag(agent.visibility) : null)),
     h('div', { class: 'grid-2' },
       h('div', { class: 'stack' }, instructionCard, subAgentsCard, runsCard),
-      h('div', { class: 'stack' }, modelCard, releaseCard, builtinCard, capabilityCard))));
+      h('div', { class: 'stack' }, accessCard, modelCard, releaseCard, builtinCard, capabilityCard))));
 }

@@ -28,7 +28,8 @@ AgentHub 是一个独立运行的 Java 智能体工作台，基于 **Java 21**�
 - **完整 Trace、确定性 Eval 回归与多角色鉴权**
   - 每轮对话与任务背后都是标准 `Run`，`runs` / `run_snapshots` / `run_events` 持久化模型决策、工具入参/出参、耗时和 Token 汇总。
   - 内置确定性回归评测集（`eval_runs` / `eval_case_results`），支持任意运行「一键转为评测用例」、草稿回归测试与基线对比。
-  - 支持 `ADMIN` / `BUILDER` / `VIEWER` 三级 RBAC、`HttpOnly; SameSite=Lax` 会话、`VIEWER` 对话与运行记录隔离及关键操作审计日志。
+  - 支持 `ADMIN` / `BUILDER` / `VIEWER` 三级 RBAC、`HttpOnly; SameSite=Lax` 会话、关键操作审计日志及全角色个人对话隔离。
+  - **资源归属与可见性授权**：开启登录后，技能、能力与智能体默认归属创建人且为 `PRIVATE`（历史/演示数据为 `SHARED`），支持切换 `PRIVATE` / `SHARED`（智能体额外支持 `RESTRICTED` 按用户或角色精准授权）；收紧可见范围前自动检查其他用户引用，撤销授权立即生效。
 
 ---
 
@@ -77,7 +78,8 @@ Windows 本机 Maven 路径与参数：
 | 数据源（JDBC） | `AGENTHUB_QUERY_JDBC_URL`、`AGENTHUB_QUERY_JDBC_USER`、`AGENTHUB_QUERY_JDBC_PASSWORD`、可选 `AGENTHUB_QUERY_ADHOC`（默认 `false`）、`AGENTHUB_QUERY_POOL_MAX_SIZE`（默认 `6`）、`AGENTHUB_QUERY_POOL_MAX_COUNT`（默认 `16`） | 操作固定为 `datasource`。外部数据源自动启用 **HikariCP 只读连接池**并缓存复用、空闲回收；可选自定义只读 SQL（`:param` 命名参数）。PG 连接强制只读事务 |
 | MCP | `AGENTHUB_MCP_ENDPOINT`、可选 `AGENTHUB_MCP_TOKEN` | 按官方规范使用 Streamable HTTP。支持按能力填服务地址与令牌发现工具并登记，留空使用部署默认服务 |
 | 加密主密钥 | `AGENTHUB_SECRET_KEY`（可选） | 用于 AES-256-GCM 加密模型与能力凭据；未配置时自动在 `data/workspaces/.secret.key` 生成并复用 |
-| 登录鉴权与审计 | `AGENTHUB_AUTH_ENABLED`（默认 `false`）、`AGENTHUB_ADMIN_USER`、`AGENTHUB_ADMIN_PASSWORD`（≥8 位）、`AGENTHUB_SESSION_HOURS`（默认 `24`）、`AGENTHUB_ALLOWED_ORIGINS` | 开启后启用多账号登录、`HttpOnly; SameSite=Lax` 会话、`VIEWER` 对话与运行记录隔离及操作审计日志 |
+| 登录鉴权与审计 | `AGENTHUB_AUTH_ENABLED`（默认 `false`）、`AGENTHUB_ADMIN_USER`、`AGENTHUB_ADMIN_PASSWORD`（≥8 位）、`AGENTHUB_SESSION_HOURS`（默认 `24`）、`AGENTHUB_LOGIN_MAX_ATTEMPTS`（默认 `5`）、`AGENTHUB_LOGIN_WINDOW_MINUTES`（默认 `15`）、`AGENTHUB_LOGIN_LOCK_MINUTES`（默认 `15`）、`AGENTHUB_ALLOWED_ORIGINS` | 开启后启用多账号登录、`HttpOnly; SameSite=Lax` 会话、自助改密（`POST /api/auth/password`，保留当前会话并下线其他设备）、登录失败限流（429）、定时过期会话清理及操作审计日志 |
+| 演示数据开关 | `AGENTHUB_DEMO_ENABLED`（默认 `true`） | 设为 `false` 时禁用启动期 `DemoCatalog` 演示数据注入并关闭 `GET /api/demo/report` 接口，适合生产环境 |
 
 ---
 

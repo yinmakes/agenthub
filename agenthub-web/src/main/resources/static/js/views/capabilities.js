@@ -1,6 +1,6 @@
 /* 能力接入：统一列表、行内测试连接与产品化登记/编辑抽屉。 */
 import { api } from '../api.js';
-import { h, icon, kindTag, drawer, confirmDialog, field, select, input, textarea, empty, alert, toast } from '../ui.js';
+import { h, icon, kindTag, visibilityTag, drawer, confirmDialog, field, select, input, textarea, empty, alert, toast } from '../ui.js';
 
 const KINDS = {
   HTTP: {
@@ -186,11 +186,19 @@ function openRegister(ctx, existing) {
   /* ---------- 基本信息 ---------- */
   const id = input('id', { placeholder: KINDS[selectedKind].idPlaceholder, maxlength: 32, pattern: '[a-z][a-z0-9_]{0,31}', title: '小写字母开头，字母、数字或下划线' });
   const description = input('description', { placeholder: KINDS[selectedKind].descPlaceholder, maxlength: 300 });
+  const authEnabled = ctx.authEnabled();
+  const initialVis = editing ? (existing.visibility || 'SHARED') : (authEnabled ? 'PRIVATE' : 'SHARED');
+  const visWrap = select('visibility', [
+    ['PRIVATE', '私有（仅自己与管理员可见）'],
+    ['SHARED', '团队共享（所有构建者可绑定）'],
+  ], initialVis, { required: false });
+  const visSelect = visWrap.querySelector('select');
   const basicSection = h('div', { class: 'form-section' },
     h('h3', { class: 'section-title' }, '基本信息'),
     grid(
       field('能力标识', id, { hint: editing ? '作为工具名的一部分，不可修改。' : '小写字母开头，支持字母、数字和下划线。' }),
       field('用途描述', description, { hint: '简述该能力做什么，方便智能体理解并调用。' })),
+    authEnabled && !isDemo ? field('可见范围', visWrap, { hint: '私有能力仅归属人与管理员可见/绑定；共享能力可供团队其他成员绑定使用，但不可修改或删除。' }) : null,
     isDemo && alert('info', '当前能力为历史内置演示记录，仅支持修改用途描述' + (selectedKind === 'JDBC' ? '和自定义 SQL。' : '。')));
 
   /* ---------- HTTP ---------- */
@@ -321,6 +329,7 @@ function openRegister(ctx, existing) {
       operation,
       secret: '',
       clearSecret: false,
+      ...(authEnabled && !isDemo ? { visibility: visSelect.value } : {}),
     };
     if (selectedKind === 'HTTP' && external && baseUrl.value.trim()) {
       const cred = authSelect.value === 'none' ? { secret: '', credentialRef: '', clearSecret: true } : httpCred.values();
@@ -522,9 +531,8 @@ async function remove(ctx, capability) {
 }
 
 export function Capabilities(el, ctx) {
-  const canAdmin = ctx.can('admin');
   const canBuild = ctx.can('build');
-  if (canAdmin) {
+  if (canBuild) {
     ctx.setActions(h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力'));
   }
 
@@ -593,7 +601,7 @@ export function Capabilities(el, ctx) {
 
     if (!all.length) {
       cardBody.replaceChildren(empty('plug', '还没有登记能力', '能力可以是 HTTP 接口、只读数据库或 MCP 服务中的工具。',
-        canAdmin ? h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力') : null));
+        canBuild ? h('button', { class: 'btn primary', onclick: () => openRegister(ctx) }, icon('plus'), '登记能力') : null));
       return;
     }
 
@@ -624,14 +632,18 @@ export function Capabilities(el, ctx) {
           onclick: () => testOne(capability),
         }, testing ? '测试中…' : '测试'));
       }
-      if (canAdmin) {
+      if (ctx.canManage(capability)) {
         actionNodes.push(h('button', { class: 'btn sm secondary', onclick: () => openRegister(ctx, capability) }, '编辑'));
         actionNodes.push(h('button', { class: 'btn sm ghost', onclick: () => remove(ctx, capability) }, '删除'));
       }
       if (!actionNodes.length) actionNodes.push(h('span', { class: 'muted' }, '只读'));
 
       return h('tr', {},
-        h('td', {}, h('span', { class: 'cell-main mono' }, capability.id)),
+        h('td', {},
+          h('div', { class: 'item-title' },
+            h('span', { class: 'cell-main mono' }, capability.id),
+            ctx.authEnabled() ? visibilityTag(capability.visibility) : null),
+          ctx.authEnabled() ? h('div', { class: 'cell-sub' }, ctx.ownerLabel(capability.ownerId)) : null),
         h('td', {}, kindTag(capability.kind)),
         h('td', {}, h('div', { class: 'conn-cell' },
           h('span', { class: 'truncate mono', title: conn }, conn),

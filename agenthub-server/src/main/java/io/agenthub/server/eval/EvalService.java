@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agenthub.server.agent.AgentService;
 import io.agenthub.server.execution.ExecutionService;
 import io.agenthub.server.execution.ExecutionService.Run;
+import io.agenthub.server.security.AccessControl.Actor;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.storage.Catalog;
 import jakarta.annotation.PreDestroy;
@@ -69,40 +70,55 @@ public class EvalService implements ApplicationRunner {
     }
 
     public List<EvalSuite> listSuites() {
-        return catalog.list(SUITES);
+        return listSuites(Actor.local());
+    }
+
+    public List<EvalSuite> listSuites(Actor actor) {
+        return catalog.list(SUITES).stream()
+                .filter(suite -> canAccessAgentId(suite.agentId(), actor))
+                .toList();
     }
 
     public EvalSuite requireSuite(String id) {
         return catalog.require(SUITES, id);
     }
 
-    public EvalSuite createSuite(String name, String description, String agentId, List<EvalCase> cases) {
-        var suite = normalize(UUID.randomUUID().toString(), name, description, agentId, cases);
+    public EvalSuite requireSuite(String id, Actor actor) {
+        var suite = catalog.require(SUITES, id);
+        if (!actor.isAdmin()) {
+            agents.requireUsable(suite.agentId(), actor);
+        }
+        return suite;
+    }
+
+    public EvalSuite createSuite(String name, String description, String agentId, List<EvalCase> cases, Actor actor) {
+        var suite = normalize(UUID.randomUUID().toString(), name, description, agentId, cases, actor);
         catalog.insert(SUITES, suite.id(), suite);
         return suite;
     }
 
-    public EvalSuite updateSuite(String id, String name, String description, String agentId, List<EvalCase> cases) {
-        catalog.require(SUITES, id);
-        var suite = normalize(id, name, description, agentId, cases);
+    public EvalSuite updateSuite(String id, String name, String description, String agentId,
+                                 List<EvalCase> cases, Actor actor) {
+        requireSuite(id, actor);
+        var suite = normalize(id, name, description, agentId, cases, actor);
         catalog.update(SUITES, id, suite);
         return suite;
     }
 
-    public void deleteSuite(String id) {
-        catalog.require(SUITES, id);
+    public void deleteSuite(String id, Actor actor) {
+        requireSuite(id, actor);
         catalog.delete(SUITES, id);
     }
 
-    public EvalRunSummary startRun(String suiteId, String overrideAgentId, String draftName, String createdBy) {
-        var suite = requireSuite(suiteId);
+    public EvalRunSummary startRun(String suiteId, String overrideAgentId, String draftName, Actor actor) {
+        var suite = requireSuite(suiteId, actor);
         String agentId = (overrideAgentId == null || overrideAgentId.isBlank()) ? suite.agentId() : overrideAgentId.strip();
-        var agent = agents.require(agentId);
+        var agent = agents.requireUsable(agentId, actor);
         boolean isDraft = draftName != null && !draftName.isBlank();
         String skillName;
         String releaseId;
         if (isDraft) {
-            var draft = skills.requireDraft(draftName.strip());
+            var draft = skills.requireReadableDraft(draftName.strip(), actor);
             skillName = draft.name();
             releaseId = null;
         } else {
@@ -110,6 +126,7 @@ public class EvalService implements ApplicationRunner {
             skillName = release.name();
             releaseId = release.id();
         }
+        String createdBy = actor.authEnabled() ? actor.userId() : null;
         String evalRunId = UUID.randomUUID().toString();
         long nowEpoch = System.currentTimeMillis();
         String createdAt = Instant.ofEpochMilli(nowEpoch).toString();
@@ -235,25 +252,29 @@ public class EvalService implements ApplicationRunner {
         throw new IllegalStateException("用例执行超时");
     }
 
-    public List<EvalRunSummary> listRuns(String suiteId) {
-        if (suiteId == null || suiteId.isBlank()) {
-            return jdbc.query("SELECT * FROM eval_runs ORDER BY created_epoch_ms DESC, id DESC LIMIT 50", this::mapRunSummary);
-        }
-        return jdbc.query("SELECT * FROM eval_runs WHERE suite_id = ? ORDER BY created_epoch_ms DESC, id DESC LIMIT 50",
-                this::mapRunSummary, suiteId.strip());
+    public List<EvalRunSummary> listRuns(String suiteId, Actor actor) {
+        List<EvalRunSummary> runs = (suiteId == null || suiteId.isBlank())
+                ? jdbc.query("SELECT * FROM eval_runs ORDER BY created_epoch_ms DESC, id DESC LIMIT 50", this::mapRunSummary)
+                : jdbc.query("SELECT * FROM eval_runs WHERE suite_id = ? ORDER BY created_epoch_ms DESC, id DESC LIMIT 50",
+                        this::mapRunSummary, suiteId.strip());
+        if (actor.isAdmin()) return runs;
+        return runs.stream().filter(run -> canAccessRun(run, actor)).toList();
     }
 
-    public EvalRunDetail requireRun(String id) {
+    public EvalRunDetail requireRun(String id, Actor actor) {
         EvalRunSummary summary = requireRunSummary(id);
+        if (!canAccessRun(summary, actor)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "无权查看该评测报告");
+        }
         List<EvalCaseResult> results = jdbc.query(
                 "SELECT * FROM eval_case_results WHERE eval_run_id = ? ORDER BY case_index ASC",
                 this::mapCaseResult, id);
         return new EvalRunDetail(summary, results);
     }
 
-    public EvalComparison compare(String targetId, String baseId) {
-        EvalRunDetail target = requireRun(targetId);
-        EvalRunDetail base = requireRun(baseId);
+    public EvalComparison compare(String targetId, String baseId, Actor actor) {
+        EvalRunDetail target = requireRun(targetId, actor);
+        EvalRunDetail base = requireRun(baseId, actor);
         Map<String, EvalCaseResult> baseByCase = new HashMap<>();
         for (EvalCaseResult result : base.results()) baseByCase.put(result.caseId(), result);
         int regressed = 0, fixed = 0;
@@ -292,14 +313,28 @@ public class EvalService implements ApplicationRunner {
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "评测运行记录不存在"));
     }
 
-    private EvalSuite normalize(String id, String name, String description, String agentId, List<EvalCase> cases) {
+    private boolean canAccessAgentId(String agentId, Actor actor) {
+        if (actor.isAdmin()) return true;
+        try {
+            return agents.canUse(agents.require(agentId), actor);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private boolean canAccessRun(EvalRunSummary run, Actor actor) {
+        return actor.isAdmin() || actor.owns(run.createdBy()) || canAccessAgentId(run.agentId(), actor);
+    }
+
+    private EvalSuite normalize(String id, String name, String description, String agentId,
+                                List<EvalCase> cases, Actor actor) {
         if (name == null || name.isBlank() || name.length() > 100) {
             throw new IllegalArgumentException("评测集名称须为 1 至 100 字符");
         }
         if (description != null && description.length() > 500) {
             throw new IllegalArgumentException("评测集描述最多 500 字符");
         }
-        agents.require(agentId);
+        agents.requireUsable(agentId, actor);
         if (cases == null || cases.isEmpty() || cases.size() > MAX_CASES) {
             throw new IllegalArgumentException("评测集须包含 1 至 " + MAX_CASES + " 条用例");
         }

@@ -1,7 +1,7 @@
 /* 技能：列表、详情工作台（含 queries/ 在线编辑与删草稿/删版本）与新建抽屉。 */
 import { api } from '../api.js';
 import {
-  h, icon, tag, relativeTime, absoluteTime, drawer, confirmDialog, field, input, select, textarea, toast, empty, notFound,
+  h, icon, tag, visibilityTag, relativeTime, absoluteTime, drawer, confirmDialog, field, input, select, textarea, toast, empty, notFound,
   alert, loading, copyText,
 } from '../ui.js';
 
@@ -64,6 +64,11 @@ function openCreate(ctx) {
     zip: h('div', { class: 'form' },
       field('技能包 ZIP', zipFile, { hint: 'ZIP 根目录需包含 SKILL.md；可附带 queries/ 等资源文件。' })),
   };
+  const authEnabled = ctx.authEnabled();
+  const visWrap = select('visibility', [
+    ['PRIVATE', '私有（仅自己与管理员可见）'],
+    ['SHARED', '团队共享（所有成员可读）'],
+  ], authEnabled ? 'PRIVATE' : 'SHARED', { required: false });
   const labels = { blank: ['空白技能', '创建草稿'], ai: ['AI 生成', ctx.data.mode === 'DEMO' ? '从模板生成' : '生成草稿'], zip: ['导入 ZIP', '导入'] };
   let mode = 'blank';
   const tabs = h('div', { class: 'tabs', role: 'tablist' });
@@ -71,21 +76,24 @@ function openCreate(ctx) {
     title: '新建技能',
     description: '技能以草稿形式创建，编辑完成后发布版本。',
     submitText: labels.blank[1],
-    content: h('div', { class: 'form' }, tabs, panels.blank, panels.ai, panels.zip),
+    content: h('div', { class: 'form' }, tabs, panels.blank, panels.ai, panels.zip,
+      authEnabled ? field('可见范围', visWrap, { hint: '发布后的版本会同步继承此可见范围。' }) : null),
     onSubmit: async form => {
+      const visibility = authEnabled ? (form.get('visibility') || 'PRIVATE') : undefined;
       let draft;
       if (mode === 'blank') {
         const name = form.get('blankName').trim();
         if (!name) throw new Error('请填写技能名称');
-        draft = await api('/skills', { method: 'POST', body: { markdown: NEW_SKILL(name) } });
+        draft = await api('/skills', { method: 'POST', body: { markdown: NEW_SKILL(name), ...(authEnabled ? { visibility } : {}) } });
       } else if (mode === 'ai') {
         if (!form.get('aiName').trim()) throw new Error('请填写技能名称');
         if (!form.get('request').trim()) throw new Error('请填写技能目标');
         layer.setBusy('正在生成，通常需要几十秒…');
-        draft = await api('/skills/generate', { method: 'POST', body: { name: form.get('aiName').trim(), request: form.get('request').trim() } });
+        draft = await api('/skills/generate', { method: 'POST', body: { name: form.get('aiName').trim(), request: form.get('request').trim(), ...(authEnabled ? { visibility } : {}) } });
       } else {
         const file = form.get('file');
         if (!file || !file.name) throw new Error('请选择 ZIP 文件');
+        if (authEnabled) form.set('visibility', visibility);
         draft = await api('/skills/import', { method: 'POST', body: form });
       }
       await ctx.load();
@@ -186,9 +194,14 @@ export function SkillsList(el, ctx) {
       h('tbody', {}, rows.map(row => {
         const description = row.draft ? (row.draft.description ?? descriptionOf(row.draft.pack?.markdown)) : row.release?.description ?? '';
         const queries = row.draft ? (row.draft.queries ?? queryCount(row.draft.pack)) : row.release?.queries ?? 0;
+        const meta = row.draft ?? row.release;
         return h('tr', {},
-          h('td', {}, h('a', { class: 'cell-main truncate', href: '#/skills/' + encodeURIComponent(row.name), title: row.name }, row.name),
-            description && h('div', { class: 'cell-sub truncate', title: description }, description)),
+          h('td', {},
+            h('div', { class: 'item-title' },
+              h('a', { class: 'cell-main truncate', href: '#/skills/' + encodeURIComponent(row.name), title: row.name }, row.name),
+              ctx.authEnabled() && meta ? visibilityTag(meta.visibility) : null),
+            (description || ctx.authEnabled()) && h('div', { class: 'cell-sub truncate', title: description },
+              (ctx.authEnabled() && meta ? `${ctx.ownerLabel(meta.ownerId)} · ` : '') + (description || '—'))),
           h('td', {}, h('div', { class: 'item-title' },
             row.release ? tag(`已发布 ${ctx.data.releases.filter(release => release.name === row.name).length} 个版本`, 'accent') : tag('尚未发布', 'neutral'),
             row.draft && tag('草稿', 'neutral'))),
@@ -220,18 +233,33 @@ export async function SkillDetail(el, ctx, [name]) {
   let currentFile = SKILL_MD;
   let baseline = draft?.pack.markdown ?? '';
   let draftText = baseline;
+  let baselineVis = draft?.visibility ?? 'SHARED';
+  let draftVis = baselineVis;
   const baselineFiles = new Map();
   const draftFiles = new Map();
   const binaryFiles = new Set();
   const binarySizes = new Map();
   const removedFiles = new Set();
   const releasePacks = new Map();
-  const canBuild = ctx.can('build');
+  const canManageDraft = Boolean(draft && ctx.canManage(draft));
+  const authEnabled = ctx.authEnabled();
+  const visWrap = select('skillVisibility', [
+    ['PRIVATE', '私有'],
+    ['SHARED', '团队共享'],
+  ], draftVis, { required: false });
+  const visSelect = visWrap.querySelector('select');
+  visSelect.addEventListener('change', () => {
+    draftVis = visSelect.value;
+    paintStatus();
+  });
 
   function loadDraftIntoEditor(nextDraft) {
     draft = nextDraft;
     baseline = nextDraft?.pack.markdown ?? '';
     draftText = baseline;
+    baselineVis = nextDraft?.visibility ?? 'SHARED';
+    draftVis = baselineVis;
+    visSelect.value = draftVis;
     baselineFiles.clear();
     draftFiles.clear();
     binaryFiles.clear();
@@ -259,6 +287,7 @@ export async function SkillDetail(el, ctx, [name]) {
   function isDirty() {
     if (!draft) return false;
     if (draftText !== baseline) return true;
+    if (draftVis !== baselineVis) return true;
     if (removedFiles.size > 0) return true;
     if (draftFiles.size !== baselineFiles.size) return true;
     for (const [path, text] of draftFiles.entries()) {
@@ -298,15 +327,18 @@ export async function SkillDetail(el, ctx, [name]) {
     statusRow.replaceChildren(...[
       draft ? tag('草稿', 'neutral') : tag('仅发布版本', 'neutral'),
       releases.length ? tag(`已发布 ${releases.length} 个版本`, 'accent') : tag('尚未发布', 'neutral'),
+      authEnabled && (draft || releases[0]) ? visibilityTag((draft || releases[0]).visibility) : null,
+      authEnabled && (draft || releases[0]) ? h('span', { class: 'muted', style: { fontSize: '12px' } }, `归属：${ctx.ownerLabel((draft || releases[0]).ownerId)}`) : null,
       dirty && tag('有未保存的修改', 'warn')].filter(Boolean));
     detailActions.replaceChildren(...[
+      authEnabled && canManageDraft && draft ? h('div', { style: { width: '116px' } }, visWrap) : null,
       h('button', {
         class: 'btn secondary', disabled: !ctx.data.agents.length, title: ctx.data.agents.length ? '' : '请先创建智能体',
-        onclick: () => ctx.openRunDrawer(draft
+        onclick: () => ctx.openRunDrawer(draft && ctx.can('build')
           ? { draftName: name, agentId: ctx.data.agents[0]?.id }
           : { agentId: ctx.data.agents[0]?.id }),
-      }, icon('play'), draft ? '试运行草稿' : '运行'),
-      draft && canBuild && h('button', {
+      }, icon('play'), draft && ctx.can('build') ? '试运行草稿' : '运行'),
+      draft && canManageDraft && h('button', {
         class: 'btn secondary', disabled: !dirty, title: dirty ? '' : '没有需要保存的修改',
         onclick: async event => {
           const button = event.currentTarget;
@@ -318,6 +350,7 @@ export async function SkillDetail(el, ctx, [name]) {
                 markdown: draftText,
                 files: Object.fromEntries(draftFiles),
                 removeFiles: [...removedFiles],
+                ...(authEnabled ? { visibility: draftVis } : {}),
               },
             });
             loadDraftIntoEditor(saved);
@@ -327,7 +360,7 @@ export async function SkillDetail(el, ctx, [name]) {
           } catch (failure) { toast(failure.message, 'error'); button.disabled = false; }
         },
       }, icon('save'), '保存草稿'),
-      draft && canBuild && h('button', {
+      draft && canManageDraft && h('button', {
         class: 'btn primary', disabled: dirty,
         title: dirty ? '请先保存修改' : '把当前草稿发布为新版本',
         onclick: async () => {
@@ -340,7 +373,7 @@ export async function SkillDetail(el, ctx, [name]) {
           } catch (failure) { toast(failure.message, 'error'); }
         },
       }, icon('publish'), '发布版本'),
-      draft && canBuild && h('button', {
+      draft && canManageDraft && h('button', {
         class: 'btn ghost', title: '删除草稿（不影响已发布版本）',
         onclick: async () => {
           if (!(await confirmDialog({ title: '删除草稿', message: `确认删除「${name}」的草稿？已发布版本不受影响。`, confirmText: '删除', danger: true }))) return;
@@ -368,7 +401,7 @@ export async function SkillDetail(el, ctx, [name]) {
       fileNav.append(h('div', { class: 'files-title' }, '附带文件'));
       for (const path of resources) fileNav.append(button(path, path.endsWith('.sql') ? 'database' : 'file'));
     }
-    if (canBuild && view.type === 'draft' && draft) {
+    if (canManageDraft && view.type === 'draft' && draft) {
       fileNav.append(h('div', { style: { padding: '8px 6px 2px' } },
         h('button', {
           class: 'btn sm secondary', type: 'button', style: { width: '100%', justifyContent: 'center' },
@@ -387,7 +420,7 @@ export async function SkillDetail(el, ctx, [name]) {
     const isDraft = view.type === 'draft' && !!draft;
     const isSkillMd = currentFile === SKILL_MD;
     const isBinary = isDraft ? binaryFiles.has(currentFile) : (!isSkillMd && decodeResource(current.resources[currentFile]).binary);
-    const editable = canBuild && isDraft && !isBinary;
+    const editable = canManageDraft && isDraft && !isBinary;
     const content = isSkillMd
       ? (isDraft ? draftText : current.markdown)
       : (isDraft ? (draftFiles.get(currentFile) ?? '') : decodeResource(current.resources[currentFile]).text);
@@ -465,7 +498,7 @@ export async function SkillDetail(el, ctx, [name]) {
                 }
               },
             }, '查看'),
-            canBuild && h('button', {
+            ctx.canManage(release) && h('button', {
               class: 'btn sm ghost', type: 'button', title: '删除版本',
               onclick: async () => {
                 if (!(await confirmDialog({ title: '删除发布版本', message: `确认删除版本 ${release.id.slice(0, 8)}？仍被智能体引用时会被拒绝。`, confirmText: '删除', danger: true }))) return;

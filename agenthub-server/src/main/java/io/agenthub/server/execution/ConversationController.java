@@ -1,7 +1,7 @@
 package io.agenthub.server.execution;
 
-import io.agenthub.server.security.AuthFilter;
-import io.agenthub.server.security.AuthService;
+import io.agenthub.server.security.AccessControl;
+import io.agenthub.server.security.AccessControl.Actor;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -28,48 +28,43 @@ class ConversationController {
     @GetMapping
     List<ConversationService.ConversationSummary> list(@RequestParam(required = false) String agentId,
                                                        HttpServletRequest request) {
-        return conversations.list(viewerOwnerId(request), agentId);
+        return conversations.list(ownerFilter(request), agentId);
     }
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     ConversationService.ConversationSummary create(@RequestBody CreateRequest body,
                                                    HttpServletRequest request) {
-        return conversations.create(body.agentId(), body.title(), actorOwnerId(request));
+        return conversations.create(body.agentId(), body.title(), AccessControl.actor(request));
     }
 
     @GetMapping("/{id}")
     ConversationService.ConversationDetail detail(@PathVariable String id, HttpServletRequest request) {
-        return conversations.detail(id, viewerOwnerId(request));
+        return conversations.detail(id, ownerFilter(request));
     }
 
     @PatchMapping("/{id}")
     ConversationService.ConversationSummary rename(@PathVariable String id, @RequestBody RenameRequest body,
                                                    HttpServletRequest request) {
-        return conversations.rename(id, body.title(), viewerOwnerId(request));
+        return conversations.rename(id, body.title(), ownerFilter(request));
     }
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void delete(@PathVariable String id, HttpServletRequest request) {
-        conversations.delete(id, viewerOwnerId(request));
+        conversations.delete(id, ownerFilter(request));
     }
 
     @PostMapping("/{id}/messages")
     @ResponseStatus(HttpStatus.ACCEPTED)
     ExecutionService.Run sendMessage(@PathVariable String id, @RequestBody MessageRequest body,
                                      HttpServletRequest request) {
-        return conversations.sendMessage(id, body.message(), actorOwnerId(request), viewerOwnerId(request));
+        return conversations.sendMessage(id, body.message(), AccessControl.actor(request));
     }
 
-    private static String actorOwnerId(HttpServletRequest request) {
-        var user = (AuthService.UserInfo) request.getAttribute(AuthFilter.USER_ATTR);
-        return user == null ? null : user.id();
-    }
-
-    private static String viewerOwnerId(HttpServletRequest request) {
-        var user = (AuthService.UserInfo) request.getAttribute(AuthFilter.USER_ATTR);
-        return user != null && "VIEWER".equals(user.role()) ? user.id() : null;
+    private static String ownerFilter(HttpServletRequest request) {
+        Actor actor = AccessControl.actor(request);
+        return actor.authEnabled() ? actor.userId() : null;
     }
 
     record CreateRequest(String agentId, String title) {}

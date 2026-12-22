@@ -6,6 +6,7 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -21,10 +22,13 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private final AuthService auth;
     private final AuditService audit;
+    private final boolean demoEnabled;
 
-    AuthFilter(AuthService auth, AuditService audit) {
+    AuthFilter(AuthService auth, AuditService audit,
+               @Value("${agenthub.demo.enabled:true}") boolean demoEnabled) {
         this.auth = auth;
         this.audit = audit;
+        this.demoEnabled = demoEnabled;
     }
 
     @Override
@@ -60,15 +64,15 @@ public class AuthFilter extends OncePerRequestFilter {
         }
     }
 
-    private static boolean isPublic(String method, String path) {
+    private boolean isPublic(String method, String path) {
         if ("/api/health".equals(path)
                 || "/api/auth/login".equals(path)
                 || "/api/auth/logout".equals(path)
                 || "/api/auth/me".equals(path)) {
             return true;
         }
-        // 内置演示能力 preview_report 通过本机回环 HTTP 调用该静态夹具接口，开启登录时需放行。
-        return "GET".equals(method) && "/api/demo/report".equals(path);
+        // 内置演示能力 preview_report 通过本机回环 HTTP 调用该静态夹具接口，开启登录且启用演示时需放行。
+        return demoEnabled && "GET".equals(method) && "/api/demo/report".equals(path);
     }
 
     private static boolean allowed(String role, String method, String path) {
@@ -76,9 +80,6 @@ public class AuthFilter extends OncePerRequestFilter {
         if (path.startsWith("/api/users") || path.startsWith("/api/audit-logs")) return false;
         if (path.startsWith("/api/model-settings")) return "GET".equals(method);
         if ("BUILDER".equals(role)) {
-            if (path.startsWith("/api/capabilities") && !"GET".equals(method) && !"/api/capabilities/check".equals(path)) {
-                return false;
-            }
             return true;
         }
         // VIEWER：只读浏览 + 发起任务运行 + 管理自己的多轮对话
@@ -86,7 +87,8 @@ public class AuthFilter extends OncePerRequestFilter {
             return !path.startsWith("/api/capabilities/mcp-tools");
         }
         if ("POST".equals(method)) {
-            return "/api/runs".equals(path)
+            return "/api/auth/password".equals(path)
+                    || "/api/runs".equals(path)
                     || (path.startsWith("/api/runs/") && path.endsWith("/cancel"))
                     || "/api/conversations".equals(path)
                     || (path.startsWith("/api/conversations/") && path.endsWith("/messages"));

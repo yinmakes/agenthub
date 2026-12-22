@@ -1,6 +1,8 @@
 package io.agenthub.server.plugin;
 
 import io.agenthub.server.credential.SecretVault;
+import io.agenthub.server.security.AccessControl;
+import io.agenthub.server.security.AccessControl.Actor;
 import io.agenthub.server.storage.Catalog;
 import java.util.ArrayList;
 import java.util.List;
@@ -37,18 +39,23 @@ public class CapabilityService {
 
     /** 发现某个 MCP 服务暴露的工具；兼容旧 GET 调用。 */
     List<String> discoverMcp(String endpoint, String credentialRef) {
-        return discoverMcp(null, endpoint, credentialRef, null);
+        return discoverMcp(null, endpoint, credentialRef, null, Actor.local());
     }
 
     /** 发现某个 MCP 服务暴露的工具；优先使用表单临时密钥，其次已保存能力密钥，再其次凭据引用名与部署默认值。 */
-    List<String> discoverMcp(String id, String endpoint, String credentialRef, String secret) {
+    List<String> discoverMcp(String id, String endpoint, String credentialRef, String secret, Actor actor) {
         String explicit = blankToNull(secret);
-        if (explicit == null && (credentialRef == null || credentialRef.isBlank()) && id != null && !id.isBlank()) {
+        if (id != null && !id.isBlank()) {
             var existing = catalog.find(CAPABILITIES, id.strip());
-            if (existing.isPresent() && existing.get().kind() == Kind.MCP
-                    && existing.get().mcp() != null && existing.get().mcp().hasSecret()) {
-                explicit = secretVault.get(SECRET_PREFIX + id.strip())
-                        .orElseThrow(() -> new IllegalStateException("已保存的 MCP 令牌不存在，请重新编辑该能力并输入令牌"));
+            if (existing.isPresent()) {
+                AccessControl.requireReadable(actor, existing.get().ownerId(), existing.get().visibility(),
+                        "无权访问该能力的凭据配置");
+                if (explicit == null && (credentialRef == null || credentialRef.isBlank())
+                        && existing.get().kind() == Kind.MCP
+                        && existing.get().mcp() != null && existing.get().mcp().hasSecret()) {
+                    explicit = secretVault.get(SECRET_PREFIX + id.strip())
+                            .orElseThrow(() -> new IllegalStateException("已保存的 MCP 令牌不存在，请重新编辑该能力并输入令牌"));
+                }
             }
         }
         return connections.discoverMcp(endpoint, credentialRef, explicit);
@@ -56,22 +63,32 @@ public class CapabilityService {
 
     /** 登记前的连接检查：支持表单临时明文密钥或引用已保存能力的加密密钥，不写入数据库。 */
     public CapabilityConnections.Check check(CapabilityRequest request) {
+        return check(request, Actor.local());
+    }
+
+    public CapabilityConnections.Check check(CapabilityRequest request, Actor actor) {
         if (request == null || request.kind() == null) throw new IllegalArgumentException("请选择能力类型");
         String rawSecret = blankToNull(request.secret());
         boolean clearSecret = Boolean.TRUE.equals(request.clearSecret());
         Capability probe = request.toCapability();
-        if (rawSecret == null && !clearSecret && request.id() != null && !request.id().isBlank()) {
+        if (request.id() != null && !request.id().isBlank()) {
             var existing = catalog.find(CAPABILITIES, request.id().strip());
-            if (existing.isPresent() && existing.get().kind() == request.kind() && hasSecret(existing.get())) {
-                probe = withSecretMeta(probe, true, existingSecretHint(existing.get()));
+            if (existing.isPresent()) {
+                AccessControl.requireReadable(actor, existing.get().ownerId(), existing.get().visibility(),
+                        "无权访问该能力的凭据配置");
+                if (rawSecret == null && !clearSecret && existing.get().kind() == request.kind()
+                        && hasSecret(existing.get())) {
+                    probe = withSecretMeta(probe, true, existingSecretHint(existing.get()));
+                }
             }
-        } else if (clearSecret || rawSecret != null) {
+        }
+        if (clearSecret || rawSecret != null) {
             probe = withSecretMeta(probe, false, "");
         }
         return connections.check(probe, rawSecret);
     }
 
-    Capability register(CapabilityRequest request) {
+    Capability register(CapabilityRequest request, Actor actor) {
         if (request == null) throw new IllegalArgumentException("请填写能力信息");
         if (request.id() == null || !request.id().matches("[a-z][a-z0-9_]{0,31}")) {
             throw new IllegalArgumentException("能力标识须为小写字母开头的 1 至 32 位字母、数字或下划线");
@@ -82,8 +99,10 @@ public class CapabilityService {
             throw new IllegalArgumentException("能力标识与运行时保留名称冲突");
         }
         String source = request.source() == null || request.source().isBlank() ? "external" : request.source();
+        String ownerId = actor.authEnabled() ? actor.userId() : "";
+        String visibility = AccessControl.normalizeResourceVisibility(request.visibility(), actor.authEnabled());
         var base = normalize(new Capability(request.id(), request.description(), request.kind(),
-                source, request.operation(), request.http(), request.jdbc(), request.mcp()));
+                source, request.operation(), request.http(), request.jdbc(), request.mcp(), ownerId, visibility));
         String rawSecret = blankToNull(request.secret());
         Capability normalized;
         if (rawSecret != null) {
@@ -100,16 +119,27 @@ public class CapabilityService {
     }
 
     /**
-     * 修改已登记的能力。标识、类型和来源是能力的身份，登记后不再改变；
-     * 描述、操作、连接明细和凭据可以改，改完重新校验并回收旧 JDBC 连接池。
+     * 修改已登记的能力。标识、类型、来源和归属人不变；
+     * 描述、操作、可见性、连接明细和凭据可以改，改完重新校验并回收旧 JDBC 连接池。
      */
-    Capability update(String id, CapabilityRequest incoming) {
+    Capability update(String id, CapabilityRequest incoming, Actor actor) {
         Capability existing = catalog.require(CAPABILITIES, id);
+        AccessControl.requireManageable(actor, existing.ownerId(), "无权修改其他用户的能力");
         if (incoming == null || incoming.kind() != existing.kind() || !Objects.equals(incoming.source(), existing.source())) {
             throw new IllegalArgumentException("能力的类型和来源不能修改，请删除后重新登记");
         }
+        String nextVisibility = (incoming.visibility() == null || incoming.visibility().isBlank())
+                ? existing.visibility()
+                : AccessControl.normalizeResourceVisibility(incoming.visibility(), actor.authEnabled());
+        if (AccessControl.SHARED.equals(existing.visibility()) && AccessControl.PRIVATE.equals(nextVisibility)) {
+            var others = usage.getObject().otherOwnersAgentsUsing(id, existing.ownerId());
+            if (!others.isEmpty()) {
+                throw new IllegalArgumentException("能力仍被其他用户的智能体「" + String.join("」「", others) + "」引用，无法设为私有");
+            }
+        }
         var base = normalize(new Capability(existing.id(), incoming.description(), existing.kind(),
-                existing.source(), incoming.operation(), incoming.http(), incoming.jdbc(), incoming.mcp()));
+                existing.source(), incoming.operation(), incoming.http(), incoming.jdbc(), incoming.mcp(),
+                existing.ownerId(), nextVisibility));
         String rawSecret = blankToNull(incoming.secret());
         boolean clearSecret = Boolean.TRUE.equals(incoming.clearSecret());
         String incomingRef = credentialRefOf(base);
@@ -153,8 +183,9 @@ public class CapabilityService {
     }
 
     /** 删除一条能力。仍被智能体引用时拒绝，避免留下悬空授权；删除后清理密文与连接池。 */
-    void delete(String id) {
-        catalog.require(CAPABILITIES, id);
+    void delete(String id, Actor actor) {
+        Capability existing = catalog.require(CAPABILITIES, id);
+        AccessControl.requireManageable(actor, existing.ownerId(), "无权删除其他用户的能力");
         // 引用关系由智能体侧回答；用延迟查找，避免能力层与智能体在启动时互相等待。
         var users = usage.getObject().agentsUsing(id);
         if (!users.isEmpty()) {
@@ -176,7 +207,8 @@ public class CapabilityService {
         return new Capability(capability.id(), capability.description(), capability.kind(), capability.source(),
                 capability.operation(), capability.kind() == Kind.HTTP ? capability.http() : null,
                 capability.kind() == Kind.JDBC ? capability.jdbc() : null,
-                capability.kind() == Kind.MCP ? capability.mcp() : null);
+                capability.kind() == Kind.MCP ? capability.mcp() : null,
+                capability.ownerId(), capability.visibility());
     }
 
     private static void validateSecretTarget(Capability capability, String rawSecret) {
@@ -237,7 +269,8 @@ public class CapabilityService {
                         credentialRefOverride != null ? credentialRefOverride : d.credentialRef(),
                         d.headers(), d.bodyTemplate(), d.pick(), hasSecret, hint);
                 yield new Capability(capability.id(), capability.description(), capability.kind(),
-                        capability.source(), capability.operation(), next, null, null);
+                        capability.source(), capability.operation(), next, null, null,
+                        capability.ownerId(), capability.visibility());
             }
             case JDBC -> {
                 JdbcDetail d = capability.jdbc();
@@ -245,7 +278,8 @@ public class CapabilityService {
                         credentialRefOverride != null ? credentialRefOverride : d.credentialRef(),
                         d.sql(), d.paramTypes(), hasSecret, hint);
                 yield new Capability(capability.id(), capability.description(), capability.kind(),
-                        capability.source(), capability.operation(), null, next, null);
+                        capability.source(), capability.operation(), null, next, null,
+                        capability.ownerId(), capability.visibility());
             }
             case MCP -> {
                 McpDetail d = capability.mcp();
@@ -255,7 +289,8 @@ public class CapabilityService {
                                 credentialRefOverride != null ? credentialRefOverride : d.credentialRef(),
                                 hasSecret, hint);
                 yield new Capability(capability.id(), capability.description(), capability.kind(),
-                        capability.source(), capability.operation(), null, null, next);
+                        capability.source(), capability.operation(), null, null, next,
+                        capability.ownerId(), capability.visibility());
             }
         };
     }
@@ -270,10 +305,30 @@ public class CapabilityService {
         return catalog.list(CAPABILITIES);
     }
 
+    public List<Capability> listFor(Actor actor) {
+        return list().stream()
+                .filter(cap -> AccessControl.canReadResource(actor, cap.ownerId(), cap.visibility()))
+                .toList();
+    }
+
+    public Capability requireReadable(String id, Actor actor) {
+        Capability capability = require(id);
+        AccessControl.requireReadable(actor, capability.ownerId(), capability.visibility(), "无权访问其他用户的能力");
+        return capability;
+    }
+
     /** 模型在技能草稿里可以引用的工具名；数据源展开为它自带的基础工具和自定义 SQL，并包含平台内置基础工具。 */
     public List<String> toolNames() {
+        return toolNamesOf(list());
+    }
+
+    public List<String> toolNamesFor(Actor actor) {
+        return toolNamesOf(listFor(actor));
+    }
+
+    private List<String> toolNamesOf(List<Capability> capabilities) {
         var names = new ArrayList<String>();
-        for (Capability capability : list()) {
+        for (Capability capability : capabilities) {
             if (connections.isDataSource(capability)) {
                 names.addAll(connections.dataSourceToolNames());
                 if (connections.hasCustomQuery(capability)) names.add(capability.id());
@@ -309,20 +364,30 @@ public class CapabilityService {
      * 凭据支持 {@link SecretVault} 加密保存（仅暴露 {@code hasSecret}/{@code secretHint}）或环境变量引用名。
      */
     public record Capability(String id, String description, Kind kind, String source, String operation,
-                             HttpDetail http, JdbcDetail jdbc, McpDetail mcp) {
+                             HttpDetail http, JdbcDetail jdbc, McpDetail mcp,
+                             String ownerId, String visibility) {
+        public Capability {
+            ownerId = AccessControl.defaultStoredOwner(ownerId);
+            visibility = AccessControl.defaultStoredVisibility(visibility);
+        }
+
+        public Capability(String id, String description, Kind kind, String source, String operation,
+                          HttpDetail http, JdbcDetail jdbc, McpDetail mcp) {
+            this(id, description, kind, source, operation, http, jdbc, mcp, "", AccessControl.SHARED);
+        }
 
         /** 沿用部署默认连接的简单能力，供预置数据和旧格式使用。 */
         public static Capability plain(String id, String description, Kind kind, String source, String operation) {
-            return new Capability(id, description, kind, source, operation, null, null, null);
+            return new Capability(id, description, kind, source, operation, null, null, null, "", AccessControl.SHARED);
         }
     }
 
     /** 登记、修改与连接检查的请求体；{@code secret} 仅在提交时加密写入 {@link SecretVault}。 */
     public record CapabilityRequest(String id, String description, Kind kind, String source, String operation,
                                     HttpDetail http, JdbcDetail jdbc, McpDetail mcp,
-                                    String secret, Boolean clearSecret) {
+                                    String secret, Boolean clearSecret, String visibility) {
         Capability toCapability() {
-            return new Capability(id, description, kind, source, operation, http, jdbc, mcp);
+            return new Capability(id, description, kind, source, operation, http, jdbc, mcp, "", visibility);
         }
     }
 

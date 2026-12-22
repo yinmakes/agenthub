@@ -16,6 +16,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.stereotype.Component;
@@ -28,17 +31,24 @@ import static io.agenthub.server.skill.SkillService.RELEASES;
 /** 预置的演示数据。只在记录不存在时写入，不覆盖用户已修改的内容。 */
 @Component
 class DemoCatalog implements ApplicationRunner {
+    private static final Logger LOG = LoggerFactory.getLogger(DemoCatalog.class);
     private static final String SQL_DEMO_ID = "production-sql-demo";
     private static final String ANALYTICS_DEMO_ID = "data-qa-charts-demo";
     private static final String COORDINATOR_DEMO_ID = "enterprise-coordinator-demo";
     private final Catalog catalog;
+    private final boolean enabled;
 
-    DemoCatalog(Catalog catalog) {
+    DemoCatalog(Catalog catalog, @Value("${agenthub.demo.enabled:true}") boolean enabled) {
         this.catalog = catalog;
+        this.enabled = enabled;
     }
 
     @Override
     public void run(ApplicationArguments args) {
+        if (!enabled) {
+            LOG.info("Demo data seeding disabled (agenthub.demo.enabled=false)");
+            return;
+        }
         seedLegacyDemo();
         seedDataSourceDemo();
         seedAnalyticsDemo();

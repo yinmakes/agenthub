@@ -8,6 +8,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseCookie;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api")
@@ -32,7 +33,7 @@ class AuthController {
 
     @PostMapping("/auth/login")
     AuthStatus login(@RequestBody LoginRequest request, HttpServletRequest httpRequest, HttpServletResponse response) {
-        var result = auth.login(request.username(), request.password());
+        var result = auth.login(request.username(), request.password(), httpRequest.getRemoteAddr());
         var cookie = ResponseCookie.from(AuthService.COOKIE_NAME, result.token())
                 .httpOnly(true)
                 .sameSite("Lax")
@@ -56,6 +57,20 @@ class AuthController {
                 .maxAge(0)
                 .build();
         response.addHeader(HttpHeaders.SET_COOKIE, expired.toString());
+        return Map.of("ok", true);
+    }
+
+    @PostMapping("/auth/password")
+    Map<String, Boolean> changePassword(@RequestBody ChangePasswordRequest request, HttpServletRequest httpRequest) {
+        if (!auth.enabled()) {
+            throw new IllegalArgumentException("当前未开启登录鉴权");
+        }
+        var user = actor(httpRequest);
+        if (user == null) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请先登录");
+        }
+        String token = AuthFilter.readCookie(httpRequest, AuthService.COOKIE_NAME);
+        auth.changePassword(user, request.currentPassword(), request.newPassword(), token);
         return Map.of("ok", true);
     }
 
@@ -88,6 +103,7 @@ class AuthController {
     }
 
     record LoginRequest(String username, String password) {}
+    record ChangePasswordRequest(String currentPassword, String newPassword) {}
     record AuthStatus(boolean enabled, boolean authenticated, AuthService.UserInfo user) {}
     record CreateUserRequest(String username, String displayName, String password, String role) {}
     record UpdateUserRequest(String displayName, String role, Boolean enabled, String password) {}

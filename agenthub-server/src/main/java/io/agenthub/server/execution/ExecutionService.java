@@ -11,6 +11,7 @@ import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.ToolAssembler;
 import io.agenthub.server.plugin.ToolAssembler.SubAgentInvoker;
 import io.agenthub.server.plugin.ToolAssembler.SubAgentSpec;
+import io.agenthub.server.security.AccessControl.Actor;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.skill.SkillService.Release;
 import java.nio.file.Path;
@@ -148,6 +149,18 @@ public class ExecutionService implements ApplicationRunner {
 
     public Run enqueue(String agentId, String task, String draftName) {
         return enqueue(agentId, task, draftName, null, null);
+    }
+
+    public Run enqueueForActor(String agentId, String task, String draftName, Actor actor) {
+        agents.requireUsable(agentId, actor);
+        boolean draftRun = draftName != null && !draftName.isBlank();
+        if (draftRun) {
+            if (actor.isViewer()) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "使用者无权试跑技能草稿");
+            }
+            skills.requireReadableDraft(draftName.strip(), actor);
+        }
+        return enqueue(agentId, task, draftName, null, actor.authEnabled() ? actor.userId() : null);
     }
 
     public Run enqueue(String agentId, String task, String draftName, String evalRunId, String ownerId) {

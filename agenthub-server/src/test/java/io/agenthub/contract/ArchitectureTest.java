@@ -18,11 +18,11 @@ class ArchitectureTest {
     private static final String SERVER = "io.agenthub.server.";
     private static final String RUNTIME = "io.agenthub.runtime.";
     private static final Map<String, Set<String>> ALLOWED = Map.of(
-            "agent", Set.of("skill", "plugin", "storage"),
-            "skill", Set.of("plugin", "storage"),
+            "agent", Set.of("skill", "plugin", "storage", "security"),
+            "skill", Set.of("plugin", "storage", "security"),
             "execution", Set.of("agent", "skill", "plugin", "storage", "security"),
             "eval", Set.of("agent", "skill", "execution", "storage", "security"),
-            "plugin", Set.of("credential", "storage"),
+            "plugin", Set.of("credential", "storage", "security"),
             "security", Set.of(), "credential", Set.of(), "storage", Set.of());
 
     @Test

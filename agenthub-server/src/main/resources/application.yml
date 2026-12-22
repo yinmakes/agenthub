@@ -39,9 +39,14 @@ agenthub:
     adhoc: ${AGENTHUB_QUERY_ADHOC:false}
     pool-max-size: ${AGENTHUB_QUERY_POOL_MAX_SIZE:6}
     pool-max-count: ${AGENTHUB_QUERY_POOL_MAX_COUNT:16}
+  demo:
+    enabled: ${AGENTHUB_DEMO_ENABLED:true}
   auth:
     enabled: ${AGENTHUB_AUTH_ENABLED:false}
     admin-user: ${AGENTHUB_ADMIN_USER:}
     admin-password: ${AGENTHUB_ADMIN_PASSWORD:}
     session-hours: ${AGENTHUB_SESSION_HOURS:24}
+    login-max-attempts: ${AGENTHUB_LOGIN_MAX_ATTEMPTS:5}
+    login-window-minutes: ${AGENTHUB_LOGIN_WINDOW_MINUTES:15}
+    login-lock-minutes: ${AGENTHUB_LOGIN_LOCK_MINUTES:15}
     allowed-origins: ${AGENTHUB_ALLOWED_ORIGINS:}

@@ -23,12 +23,32 @@ class RuntimeConfiguration {
      */
     @Bean
     CapabilityUsage capabilityUsage(ObjectProvider<AgentService> agents) {
-        return capabilityId -> agents.getObject().referencing(capabilityId);
+        return new CapabilityUsage() {
+            @Override
+            public java.util.List<String> agentsUsing(String capabilityId) {
+                return agents.getObject().referencing(capabilityId);
+            }
+
+            @Override
+            public java.util.List<String> otherOwnersAgentsUsing(String capabilityId, String ownerId) {
+                return agents.getObject().referencingByOtherOwners(capabilityId, ownerId);
+            }
+        };
     }
 
     @Bean
     SkillUsage skillUsage(ObjectProvider<AgentService> agents) {
-        return releaseId -> agents.getObject().referencingRelease(releaseId);
+        return new SkillUsage() {
+            @Override
+            public java.util.List<String> agentsUsingRelease(String releaseId) {
+                return agents.getObject().referencingRelease(releaseId);
+            }
+
+            @Override
+            public java.util.List<String> otherOwnersAgentsUsingRelease(String releaseId, String ownerId) {
+                return agents.getObject().referencingReleaseByOtherOwners(releaseId, ownerId);
+            }
+        };
     }
 
     @Bean

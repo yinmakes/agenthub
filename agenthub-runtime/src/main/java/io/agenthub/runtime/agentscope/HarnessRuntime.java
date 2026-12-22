@@ -9,23 +9,25 @@ import io.agenthub.runtime.policy.RunPolicy;
 import io.agenthub.runtime.skill.SkillWorkspace;
 import io.agenthub.runtime.tool.ToolBinding;
 import io.agenthub.runtime.tool.mcp.McpToolAdapter;
+import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.event.AgentEvent;
 import io.agentscope.core.event.AgentResultEvent;
+import io.agentscope.core.event.ModelCallEndEvent;
+import io.agentscope.core.event.ModelCallStartEvent;
 import io.agentscope.core.event.TextBlockDeltaEvent;
+import io.agentscope.core.event.ToolCallDeltaEvent;
+import io.agentscope.core.event.ToolCallStartEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
-import io.agentscope.core.hook.Hook;
-import io.agentscope.core.hook.HookEvent;
-import io.agentscope.core.hook.PostActingEvent;
-import io.agentscope.core.hook.PostReasoningEvent;
-import io.agentscope.core.hook.PreActingEvent;
-import io.agentscope.core.hook.PreReasoningEvent;
-import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.event.ToolResultStartEvent;
+import io.agentscope.core.event.ToolResultTextDeltaEvent;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
-import io.agentscope.core.message.TextBlock;
-import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.middleware.ActingInput;
+import io.agentscope.core.middleware.MiddlewareBase;
+import io.agentscope.core.middleware.ModelCallInput;
 import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.permission.PermissionBehavior;
@@ -36,16 +38,18 @@ import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.stream.Collectors;
-import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
 
 public final class HarnessRuntime {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -81,7 +85,7 @@ public final class HarnessRuntime {
                 .model(model).sysPrompt(spec.instructions()).workspace(spec.workspace()).skillRepository(repository)
                 .toolkit(toolkit).maxIters(RunPolicy.MAX_ITERATIONS).maxRetries(1).stateStore(new InMemoryAgentStateStore())
                 .permissionContext(permissions(toolkit))
-                .hook(recorder)
+                .middleware(recorder)
                 .disableShellTool().disableFilesystemTools().disableWebTools().disableToolsConfig()
                 .disableSubagents().disableDynamicSubagents().disableAtPathExpansion()
                 .disableDefaultWorkspaceSkills().disableMemoryTools().disableMemoryHooks()
@@ -116,7 +120,7 @@ public final class HarnessRuntime {
                     .ofType(AgentResultEvent.class)
                     .map(event -> event.getResult().getTextContent())
                     .blockLast(RunPolicy.RUN_TIMEOUT);
-            // 极少数未进入 PostActingEvent 的工具结果（如 SDK 直接拒绝），在结束时补记。
+            // 极少数未进入 onActing 的工具结果（如参数畸形或 SDK 直接拒绝），在结束时补记。
             seenFallback.forEach((callId, fallback) -> {
                 if (!recorder.recorded(callId)) {
                     onEvent.accept(fallback);
@@ -186,11 +190,8 @@ public final class HarnessRuntime {
         return builder.build();
     }
 
-    private static final class TraceRecorder implements Hook {
+    private static final class TraceRecorder implements MiddlewareBase {
         private final Consumer<RunEvent> sink;
-        private final AtomicLong modelStart = new AtomicLong(0L);
-        private final ConcurrentHashMap<String, Long> toolStarts = new ConcurrentHashMap<>();
-        private final ConcurrentHashMap<String, String> toolInputs = new ConcurrentHashMap<>();
         private final ConcurrentHashMap<String, Boolean> emittedTools = new ConcurrentHashMap<>();
         private final AtomicBoolean hasUsage = new AtomicBoolean(false);
         private final AtomicInteger inputSum = new AtomicInteger(0);
@@ -218,24 +219,122 @@ public final class HarnessRuntime {
         }
 
         @Override
-        public <T extends HookEvent> Mono<T> onEvent(T event) {
-            if (event instanceof PreReasoningEvent) {
-                modelStart.set(System.nanoTime());
-            } else if (event instanceof PostReasoningEvent post) {
-                recordModel(post);
-            } else if (event instanceof PreActingEvent pre) {
-                recordToolStart(pre);
-            } else if (event instanceof PostActingEvent post) {
-                recordToolEnd(post);
-            }
-            return Mono.just(event);
+        public Flux<AgentEvent> onModelCall(
+                Agent agent,
+                RuntimeContext ctx,
+                ModelCallInput input,
+                Function<ModelCallInput, Flux<AgentEvent>> next) {
+            return Flux.defer(() -> {
+                long startNanos = System.nanoTime();
+                String rawModelName = input.model() == null ? null : input.model().getModelName();
+                String modelName = rawModelName == null || rawModelName.isBlank() ? "model" : rawModelName;
+                var textBuf = new StringBuilder();
+                var toolCalls = new LinkedHashMap<String, ToolCallRecord>();
+                var replyId = new AtomicReference<String>();
+                var usageRef = new AtomicReference<ChatUsage>();
+                var recorded = new AtomicBoolean(false);
+
+                return next.apply(input)
+                        .doOnNext(event -> {
+                            if (event instanceof ModelCallStartEvent start) {
+                                if (start.getReplyId() != null) replyId.set(start.getReplyId());
+                            } else if (event instanceof TextBlockDeltaEvent delta) {
+                                if (delta.getReplyId() != null) replyId.compareAndSet(null, delta.getReplyId());
+                                if (delta.getDelta() != null) textBuf.append(delta.getDelta());
+                            } else if (event instanceof ToolCallStartEvent callStart) {
+                                if (callStart.getReplyId() != null) replyId.compareAndSet(null, callStart.getReplyId());
+                                String key = callStart.getToolCallId() != null
+                                        ? callStart.getToolCallId()
+                                        : "tool-" + toolCalls.size();
+                                String name = callStart.getToolCallName() != null ? callStart.getToolCallName() : "tool";
+                                toolCalls.putIfAbsent(key, new ToolCallRecord(name));
+                            } else if (event instanceof ToolCallDeltaEvent callDelta) {
+                                if (callDelta.getToolCallId() != null && callDelta.getDelta() != null) {
+                                    String name = callDelta.getToolCallName() != null ? callDelta.getToolCallName() : "tool";
+                                    toolCalls.computeIfAbsent(callDelta.getToolCallId(), k -> new ToolCallRecord(name))
+                                            .args.append(callDelta.getDelta());
+                                }
+                            } else if (event instanceof ModelCallEndEvent end) {
+                                if (end.getReplyId() != null) replyId.compareAndSet(null, end.getReplyId());
+                                if (end.getUsage() != null) usageRef.set(end.getUsage());
+                                if (recorded.compareAndSet(false, true)) {
+                                    recordModel(modelName, replyId.get(), startNanos, usageRef.get(),
+                                            textBuf.toString(), toolCalls);
+                                }
+                            }
+                        })
+                        .doOnComplete(() -> {
+                            if (recorded.compareAndSet(false, true)) {
+                                recordModel(modelName, replyId.get(), startNanos, usageRef.get(),
+                                        textBuf.toString(), toolCalls);
+                            }
+                        });
+            });
         }
 
-        private void recordModel(PostReasoningEvent event) {
-            long start = modelStart.getAndSet(0L);
-            Long durationMs = start > 0L ? elapsedMs(start) : null;
-            Msg message = event.getReasoningMessage();
-            ChatUsage usage = message == null ? null : message.getChatUsage();
+        @Override
+        public Flux<AgentEvent> onActing(
+                Agent agent,
+                RuntimeContext ctx,
+                ActingInput input,
+                Function<ActingInput, Flux<AgentEvent>> next) {
+            return Flux.defer(() -> {
+                long batchStartNanos = System.nanoTime();
+                var toolStarts = new ConcurrentHashMap<String, Long>();
+                var toolInputs = new ConcurrentHashMap<String, String>();
+                var toolNames = new ConcurrentHashMap<String, String>();
+                var toolOutputs = new ConcurrentHashMap<String, StringBuilder>();
+
+                if (input.toolCalls() != null) {
+                    for (ToolUseBlock use : input.toolCalls()) {
+                        if (use == null || use.getId() == null) continue;
+                        String id = use.getId();
+                        toolStarts.put(id, batchStartNanos);
+                        toolInputs.put(id, toJson(use.getInput()));
+                        toolNames.put(id, use.getName() != null ? use.getName() : "tool");
+                    }
+                }
+
+                return next.apply(input).doOnNext(event -> {
+                    if (event instanceof ToolResultStartEvent start) {
+                        String id = start.getToolCallId();
+                        if (id != null) {
+                            toolStarts.put(id, System.nanoTime());
+                            if (start.getToolCallName() != null) {
+                                toolNames.putIfAbsent(id, start.getToolCallName());
+                            }
+                            toolOutputs.computeIfAbsent(id, k -> new StringBuilder());
+                        }
+                    } else if (event instanceof ToolResultTextDeltaEvent delta) {
+                        String id = delta.getToolCallId();
+                        if (id != null && delta.getDelta() != null) {
+                            toolOutputs.computeIfAbsent(id, k -> new StringBuilder()).append(delta.getDelta());
+                        }
+                    } else if (event instanceof ToolResultEndEvent end) {
+                        String callId = end.getToolCallId();
+                        String fallbackName = callId == null ? "tool" : toolNames.remove(callId);
+                        if (fallbackName == null) fallbackName = "tool";
+                        String name = end.getToolCallName() != null ? end.getToolCallName() : fallbackName;
+                        Long start = callId == null ? null : toolStarts.remove(callId);
+                        Long durationMs = start == null ? null : elapsedMs(start);
+                        String rawInput = callId == null ? null : toolInputs.remove(callId);
+                        StringBuilder outBuf = callId == null ? null : toolOutputs.remove(callId);
+                        String rawOutput = outBuf == null ? "" : outBuf.toString();
+                        var safeIn = TraceSanitizer.sanitize(rawInput, TraceSanitizer.MAX_INPUT_BYTES);
+                        var safeOut = TraceSanitizer.sanitize(rawOutput, TraceSanitizer.MAX_OUTPUT_BYTES);
+                        boolean truncated = safeIn.truncated() || safeOut.truncated();
+                        String status = normalizeState(end.getState());
+                        if (callId != null) emittedTools.put(callId, Boolean.TRUE);
+                        sink.accept(RunEvent.tool(name, callId, status, safeIn.value(), safeOut.value(),
+                                truncated, durationMs));
+                    }
+                });
+            });
+        }
+
+        private void recordModel(String modelName, String callId, long startNanos, ChatUsage usage,
+                                 String text, LinkedHashMap<String, ToolCallRecord> toolCalls) {
+            Long durationMs = elapsedMs(startNanos);
             Integer inTok = null;
             Integer outTok = null;
             Integer totalTok = null;
@@ -247,63 +346,19 @@ public final class HarnessRuntime {
                 inputSum.addAndGet(inTok);
                 outputSum.addAndGet(outTok);
                 totalSum.addAndGet(totalTok);
-                if (durationMs == null && usage.getTime() > 0) {
-                    durationMs = Math.round(usage.getTime() * 1000.0);
-                }
             }
-            String summary = summarizeReasoning(message);
+            String summary = summarizeReasoning(text, toolCalls);
             var safe = TraceSanitizer.sanitize(summary, TraceSanitizer.MAX_OUTPUT_BYTES);
-            String modelName = event.getModelName() == null || event.getModelName().isBlank() ? "model" : event.getModelName();
-            String callId = message == null ? null : message.getId();
             sink.accept(RunEvent.model(modelName, callId, "SUCCESS", safe.value(), safe.truncated(),
                     durationMs, inTok, outTok, totalTok));
         }
 
-        private void recordToolStart(PreActingEvent event) {
-            ToolUseBlock use = event.getToolUse();
-            if (use == null || use.getId() == null) return;
-            toolStarts.put(use.getId(), System.nanoTime());
-            toolInputs.put(use.getId(), toJson(use.getInput()));
-        }
-
-        private void recordToolEnd(PostActingEvent event) {
-            ToolUseBlock use = event.getToolUse();
-            ToolResultBlock result = event.getToolResult();
-            String callId = use != null && use.getId() != null ? use.getId() : (result == null ? null : result.getId());
-            String name = use != null && use.getName() != null ? use.getName() : (result == null ? "tool" : result.getName());
-            Long start = callId == null ? null : toolStarts.remove(callId);
-            Long durationMs = start == null ? null : elapsedMs(start);
-            String rawInput = callId == null ? null : toolInputs.remove(callId);
-            if (rawInput == null && use != null) rawInput = toJson(use.getInput());
-            String rawOutput = result == null ? "" : formatBlocks(result.getOutput());
-            var safeIn = TraceSanitizer.sanitize(rawInput, TraceSanitizer.MAX_INPUT_BYTES);
-            var safeOut = TraceSanitizer.sanitize(rawOutput, TraceSanitizer.MAX_OUTPUT_BYTES);
-            boolean truncated = safeIn.truncated() || safeOut.truncated();
-            String status = result == null ? "UNKNOWN" : normalizeState(result.getState());
-            if (callId != null) emittedTools.put(callId, Boolean.TRUE);
-            sink.accept(RunEvent.tool(name, callId, status, safeIn.value(), safeOut.value(), truncated, durationMs));
-        }
-
-        private static String summarizeReasoning(Msg message) {
-            if (message == null || message.getContent() == null) return "";
-            List<ContentBlock> blocks = message.getContent();
-            List<ToolUseBlock> toolCalls = blocks.stream().filter(ToolUseBlock.class::isInstance)
-                    .map(ToolUseBlock.class::cast).toList();
-            String text = formatBlocks(blocks);
+        private static String summarizeReasoning(String text, LinkedHashMap<String, ToolCallRecord> toolCalls) {
             if (toolCalls.isEmpty()) return text;
-            String calls = toolCalls.stream()
-                    .map(call -> call.getName() + "(" + toJson(call.getInput()) + ")")
+            String calls = toolCalls.values().stream()
+                    .map(rec -> rec.args.isEmpty() ? rec.name : rec.name + "(" + rec.args + ")")
                     .collect(Collectors.joining("\n"));
             return text.isBlank() ? "调用工具：\n" + calls : text + "\n\n调用工具：\n" + calls;
-        }
-
-        private static String formatBlocks(List<ContentBlock> blocks) {
-            if (blocks == null || blocks.isEmpty()) return "";
-            return blocks.stream()
-                    .filter(TextBlock.class::isInstance)
-                    .map(TextBlock.class::cast)
-                    .map(TextBlock::getText)
-                    .collect(Collectors.joining("\n"));
         }
 
         private static String toJson(Map<String, Object> input) {
@@ -312,6 +367,15 @@ public final class HarnessRuntime {
                 return JSON.writeValueAsString(input);
             } catch (Exception e) {
                 return String.valueOf(input);
+            }
+        }
+
+        private static final class ToolCallRecord {
+            final String name;
+            final StringBuilder args = new StringBuilder();
+
+            ToolCallRecord(String name) {
+                this.name = name;
             }
         }
     }

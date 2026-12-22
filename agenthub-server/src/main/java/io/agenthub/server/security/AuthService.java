@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -15,6 +16,7 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -30,18 +32,26 @@ public class AuthService implements ApplicationRunner {
     private final String bootstrapAdminUser;
     private final String bootstrapAdminPassword;
     private final long sessionDurationMs;
+    private final LoginRateLimiter rateLimiter;
 
     AuthService(JdbcTemplate jdbc, AuditService audit,
                 @Value("${agenthub.auth.enabled:false}") boolean enabled,
                 @Value("${agenthub.auth.admin-user:}") String bootstrapAdminUser,
                 @Value("${agenthub.auth.admin-password:}") String bootstrapAdminPassword,
-                @Value("${agenthub.auth.session-hours:24}") int sessionHours) {
+                @Value("${agenthub.auth.session-hours:24}") int sessionHours,
+                @Value("${agenthub.auth.login-max-attempts:5}") int loginMaxAttempts,
+                @Value("${agenthub.auth.login-window-minutes:15}") int loginWindowMinutes,
+                @Value("${agenthub.auth.login-lock-minutes:15}") int loginLockMinutes) {
         this.jdbc = jdbc;
         this.audit = audit;
         this.enabled = enabled;
         this.bootstrapAdminUser = bootstrapAdminUser == null ? "" : bootstrapAdminUser.strip();
         this.bootstrapAdminPassword = bootstrapAdminPassword == null ? "" : bootstrapAdminPassword;
         this.sessionDurationMs = Duration.ofHours(Math.max(1, Math.min(sessionHours, 168))).toMillis();
+        this.rateLimiter = new LoginRateLimiter(
+                Math.max(1, loginMaxAttempts),
+                Duration.ofMinutes(Math.max(1, loginWindowMinutes)).toMillis(),
+                Duration.ofMinutes(Math.max(1, loginLockMinutes)).toMillis());
     }
 
     @Override
@@ -70,17 +80,30 @@ public class AuthService implements ApplicationRunner {
     }
 
     public LoginResult login(String username, String password) {
+        return login(username, password, "unknown");
+    }
+
+    public LoginResult login(String username, String password, String clientIp) {
         if (username == null || username.isBlank() || password == null || password.isBlank()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请输入用户名和密码");
         }
         String normalized = username.strip();
+        String safeIp = clientIp == null || clientIp.isBlank() ? "unknown" : clientIp.strip();
+        var waitSeconds = rateLimiter.retryAfterSeconds(safeIp, normalized);
+        if (waitSeconds.isPresent()) {
+            audit.record(new UserInfo(null, normalized, normalized, "ANONYMOUS", false, null),
+                    "LOGIN", "user", normalized, "DENIED", "触发登录频率限制（" + safeIp + "）");
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, formatLockMessage(waitSeconds.getAsLong()));
+        }
         var found = jdbc.query("SELECT * FROM users WHERE username = ?", this::mapRecord, normalized)
                 .stream().findFirst();
         if (found.isEmpty() || !found.get().info().enabled() || !PasswordHasher.verify(password, found.get().passwordHash())) {
+            rateLimiter.recordFailure(safeIp, normalized);
             audit.record(new UserInfo(null, normalized, normalized, "ANONYMOUS", false, null),
                     "LOGIN", "user", normalized, "FAILED", "用户名或密码错误，或账号已停用");
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户名或密码错误");
         }
+        rateLimiter.recordSuccess(safeIp, normalized);
         UserInfo user = found.get().info();
         String token = PasswordHasher.newToken();
         long expiresAt = System.currentTimeMillis() + sessionDurationMs;
@@ -88,6 +111,51 @@ public class AuthService implements ApplicationRunner {
                 PasswordHasher.sha256Hex(token), user.id(), expiresAt, Instant.now().toString());
         audit.record(user, "LOGIN", "user", user.id(), "SUCCESS", "登录成功");
         return new LoginResult(token, user);
+    }
+
+    public void changePassword(UserInfo actor, String currentPassword, String newPassword, String currentRawToken) {
+        if (actor == null || actor.id() == null || actor.id().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "请先登录");
+        }
+        if (currentPassword == null || currentPassword.isBlank()) {
+            throw new IllegalArgumentException("请输入当前密码");
+        }
+        if (newPassword == null || newPassword.length() < 8 || newPassword.length() > 128) {
+            throw new IllegalArgumentException("新密码长度须为 8 至 128 位");
+        }
+        if (newPassword.equals(currentPassword)) {
+            throw new IllegalArgumentException("新密码不能与当前密码相同");
+        }
+        var found = jdbc.query("SELECT * FROM users WHERE id = ? AND enabled = TRUE", this::mapRecord, actor.id())
+                .stream().findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "账号不存在或已停用"));
+        if (!PasswordHasher.verify(currentPassword, found.passwordHash())) {
+            audit.record(actor, "PASSWORD_CHANGE", "user", actor.id(), "FAILED", "当前密码不正确");
+            throw new IllegalArgumentException("当前密码不正确");
+        }
+        jdbc.update("UPDATE users SET password_hash = ? WHERE id = ?", PasswordHasher.hash(newPassword), actor.id());
+        if (currentRawToken != null && !currentRawToken.isBlank()) {
+            jdbc.update("DELETE FROM user_sessions WHERE user_id = ? AND token_hash <> ?",
+                    actor.id(), PasswordHasher.sha256Hex(currentRawToken));
+        } else {
+            jdbc.update("DELETE FROM user_sessions WHERE user_id = ?", actor.id());
+        }
+        rateLimiter.clearUsername(found.info().username());
+        audit.record(actor, "PASSWORD_CHANGE", "user", actor.id(), "SUCCESS", "用户自助修改密码");
+    }
+
+    @Scheduled(fixedDelayString = "PT1H")
+    void purgeExpiredSessions() {
+        jdbc.update("DELETE FROM user_sessions WHERE expires_at_ms < ?", System.currentTimeMillis());
+        rateLimiter.purgeExpired();
+    }
+
+    private static String formatLockMessage(long waitSeconds) {
+        if (waitSeconds >= 60L) {
+            long minutes = (waitSeconds + 59L) / 60L;
+            return "登录失败次数过多，请 " + minutes + " 分钟后再试";
+        }
+        return "登录失败次数过多，请 " + waitSeconds + " 秒后再试";
     }
 
     public void logout(String rawToken, UserInfo actor) {
@@ -114,6 +182,16 @@ public class AuthService implements ApplicationRunner {
     public List<UserInfo> listUsers() {
         return jdbc.query("SELECT id, username, display_name, role, enabled, created_at FROM users ORDER BY created_at ASC",
                 (rs, row) -> mapInfo(rs));
+    }
+
+    public List<UserBrief> listActiveDirectory() {
+        return jdbc.query("SELECT id, username, display_name, role FROM users WHERE enabled = TRUE ORDER BY created_at ASC",
+                (rs, row) -> new UserBrief(rs.getString("id"), rs.getString("username"),
+                        rs.getString("display_name"), rs.getString("role")));
+    }
+
+    public Set<String> existingUserIds() {
+        return new HashSet<>(jdbc.queryForList("SELECT id FROM users", String.class));
     }
 
     public UserInfo createUser(String username, String displayName, String password, String role, UserInfo actor) {
@@ -157,6 +235,7 @@ public class AuthService implements ApplicationRunner {
                 throw new IllegalArgumentException("新密码长度须为 8 至 128 位");
             }
             jdbc.update("UPDATE users SET password_hash = ? WHERE id = ?", PasswordHasher.hash(newPassword), id);
+            rateLimiter.clearUsername(existing.username());
         }
         if (!nextEnabled) {
             jdbc.update("DELETE FROM user_sessions WHERE user_id = ?", id);
@@ -177,6 +256,8 @@ public class AuthService implements ApplicationRunner {
     private record UserRecord(UserInfo info, String passwordHash) {}
 
     public record UserInfo(String id, String username, String displayName, String role, boolean enabled, String createdAt) {}
+
+    public record UserBrief(String id, String username, String displayName, String role) {}
 
     public record LoginResult(String token, UserInfo user) {}
 }

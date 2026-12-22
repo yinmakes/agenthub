@@ -1,7 +1,6 @@
 package io.agenthub.server.eval;
 
-import io.agenthub.server.security.AuthFilter;
-import io.agenthub.server.security.AuthService;
+import io.agenthub.server.security.AccessControl;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import org.springframework.http.HttpStatus;
@@ -17,30 +16,33 @@ class EvalController {
     }
 
     @GetMapping("/evals")
-    List<EvalService.EvalSuite> listSuites() {
-        return evals.listSuites();
+    List<EvalService.EvalSuite> listSuites(HttpServletRequest httpRequest) {
+        return evals.listSuites(AccessControl.actor(httpRequest));
     }
 
     @GetMapping("/evals/{id}")
-    EvalService.EvalSuite getSuite(@PathVariable String id) {
-        return evals.requireSuite(id);
+    EvalService.EvalSuite getSuite(@PathVariable String id, HttpServletRequest httpRequest) {
+        return evals.requireSuite(id, AccessControl.actor(httpRequest));
     }
 
     @PostMapping("/evals")
     @ResponseStatus(HttpStatus.CREATED)
-    EvalService.EvalSuite create(@RequestBody SuiteRequest request) {
-        return evals.createSuite(request.name(), request.description(), request.agentId(), request.cases());
+    EvalService.EvalSuite create(@RequestBody SuiteRequest request, HttpServletRequest httpRequest) {
+        return evals.createSuite(request.name(), request.description(), request.agentId(), request.cases(),
+                AccessControl.actor(httpRequest));
     }
 
     @PutMapping("/evals/{id}")
-    EvalService.EvalSuite update(@PathVariable String id, @RequestBody SuiteRequest request) {
-        return evals.updateSuite(id, request.name(), request.description(), request.agentId(), request.cases());
+    EvalService.EvalSuite update(@PathVariable String id, @RequestBody SuiteRequest request,
+                                 HttpServletRequest httpRequest) {
+        return evals.updateSuite(id, request.name(), request.description(), request.agentId(), request.cases(),
+                AccessControl.actor(httpRequest));
     }
 
     @DeleteMapping("/evals/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    void delete(@PathVariable String id) {
-        evals.deleteSuite(id);
+    void delete(@PathVariable String id, HttpServletRequest httpRequest) {
+        evals.deleteSuite(id, AccessControl.actor(httpRequest));
     }
 
     @PostMapping("/evals/{id}/runs")
@@ -49,23 +51,24 @@ class EvalController {
                                      HttpServletRequest httpRequest) {
         String agentId = request == null ? null : request.agentId();
         String draftName = request == null ? null : request.draftName();
-        var user = (AuthService.UserInfo) httpRequest.getAttribute(AuthFilter.USER_ATTR);
-        return evals.startRun(id, agentId, draftName, user == null ? null : user.id());
+        return evals.startRun(id, agentId, draftName, AccessControl.actor(httpRequest));
     }
 
     @GetMapping("/eval-runs")
-    List<EvalService.EvalRunSummary> listRuns(@RequestParam(required = false) String suiteId) {
-        return evals.listRuns(suiteId);
+    List<EvalService.EvalRunSummary> listRuns(@RequestParam(required = false) String suiteId,
+                                              HttpServletRequest httpRequest) {
+        return evals.listRuns(suiteId, AccessControl.actor(httpRequest));
     }
 
     @GetMapping("/eval-runs/{id}")
-    EvalService.EvalRunDetail getRun(@PathVariable String id) {
-        return evals.requireRun(id);
+    EvalService.EvalRunDetail getRun(@PathVariable String id, HttpServletRequest httpRequest) {
+        return evals.requireRun(id, AccessControl.actor(httpRequest));
     }
 
     @GetMapping("/eval-runs/{id}/compare")
-    EvalService.EvalComparison compare(@PathVariable String id, @RequestParam String baseId) {
-        return evals.compare(id, baseId);
+    EvalService.EvalComparison compare(@PathVariable String id, @RequestParam String baseId,
+                                       HttpServletRequest httpRequest) {
+        return evals.compare(id, baseId, AccessControl.actor(httpRequest));
     }
 
     record SuiteRequest(String name, String description, String agentId, List<EvalService.EvalCase> cases) {}

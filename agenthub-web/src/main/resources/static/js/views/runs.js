@@ -27,10 +27,10 @@ export function openRunDrawer(ctx, prefill = {}) {
     busyText: '正在提交…',
     content: h('div', {},
       field('智能体', select('agentId', data.agents.map(agent => [agent.id, agent.name]), prefill.agentId ?? data.agents[0].id)),
-      field('技能草稿', select('draftName',
+      ctx.can('build') ? field('技能草稿', select('draftName',
         [['', '使用智能体已绑定的发布版本'], ...data.drafts.map(draft => [draft.name, `${draft.name}（试跑）`])],
         prefill.draftName ?? '', { required: false }),
-      { optional: '可选', hint: '选择草稿即试跑：只使用内置演示能力，不访问外部连接。' }),
+      { optional: '可选', hint: '选择草稿即试跑：只使用内置演示能力，不访问外部连接。' }) : null,
       field('任务', task, { optional: counter })),
     onSubmit: async form => {
       if (!form.get('task').trim()) throw new Error('请填写任务内容');

@@ -4,6 +4,7 @@ import io.agenthub.runtime.api.ConversationTurn;
 import io.agenthub.server.agent.AgentService;
 import io.agenthub.server.execution.ConversationStore.ConversationRow;
 import io.agenthub.server.execution.ExecutionService.Run;
+import io.agenthub.server.security.AccessControl.Actor;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -43,8 +44,9 @@ public class ConversationService {
         return conversations.list(viewerOwnerId, agentId, 50);
     }
 
-    public ConversationSummary create(String agentId, String title, String ownerId) {
-        var agent = agents.require(agentId);
+    public ConversationSummary create(String agentId, String title, Actor actor) {
+        var agent = agents.requireUsable(agentId, actor);
+        String ownerId = actor.authEnabled() ? actor.userId() : null;
         String resolvedTitle = normalizeTitle(title, DEFAULT_TITLE);
         long nowEpoch = System.currentTimeMillis();
         String nowIso = Instant.ofEpochMilli(nowEpoch).toString();
@@ -86,8 +88,10 @@ public class ConversationService {
         conversations.delete(id);
     }
 
-    public Run sendMessage(String id, String message, String actorOwnerId, String viewerOwnerId) {
-        ConversationSummary conversation = requireOwned(id, viewerOwnerId);
+    public Run sendMessage(String id, String message, Actor actor) {
+        String ownerFilter = actor.authEnabled() ? actor.userId() : null;
+        ConversationSummary conversation = requireOwned(id, ownerFilter);
+        agents.requireUsable(conversation.agentId(), actor);
         if (message == null || message.isBlank() || message.length() > 4000) {
             throw new IllegalArgumentException("消息须为 1 至 4000 字符");
         }
@@ -104,7 +108,7 @@ public class ConversationService {
         } else {
             conversations.touch(id, nowIso, nowEpoch);
         }
-        return execution.enqueue(conversation.agentId(), trimmed, null, null, actorOwnerId, id, history);
+        return execution.enqueue(conversation.agentId(), trimmed, null, null, ownerFilter, id, history);
     }
 
     private ConversationSummary requireOwned(String id, String viewerOwnerId) {

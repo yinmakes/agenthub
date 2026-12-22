@@ -107,6 +107,17 @@ export function kindTag(kind) {
 }
 export const kindLabel = kind => KIND[kind]?.[0] ?? kind;
 
+const VISIBILITY = {
+  PRIVATE: ['私有', 'neutral'],
+  SHARED: ['团队共享', 'ok'],
+  RESTRICTED: ['指定授权', 'info'],
+};
+export function visibilityTag(visibility) {
+  const key = (visibility || 'SHARED').toUpperCase();
+  const [label, tone] = VISIBILITY[key] ?? [key, 'neutral'];
+  return tag(label, tone);
+}
+
 /* ---------- 时间 ---------- */
 export function relativeTime(iso) {
   if (!iso) return '';

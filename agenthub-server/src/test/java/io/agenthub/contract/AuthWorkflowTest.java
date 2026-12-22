@@ -113,6 +113,103 @@ class AuthWorkflowTest {
         }
     }
 
+    @Test
+    void supportsSelfPasswordChangeAndRateLimiting(@TempDir Path workspace) throws Exception {
+        try (var context = (ServletWebServerApplicationContext) SpringApplication.run(AgentHubApplication.class,
+                "--server.port=0", "--server.address=127.0.0.1", "--agenthub.dashscope-key=",
+                "--agenthub.model-base-url=", "--agenthub.workspace=" + workspace,
+                "--agenthub.http-origin=", "--agenthub.query.url=", "--agenthub.mcp-endpoint=",
+                "--agenthub.auth.enabled=true",
+                "--agenthub.auth.admin-user=admin",
+                "--agenthub.auth.admin-password=AdminPass123!",
+                "--agenthub.auth.login-max-attempts=3",
+                "--agenthub.auth.login-lock-minutes=5",
+                "--spring.datasource.username=sa", "--spring.datasource.password=",
+                "--spring.datasource.url=jdbc:h2:mem:" + UUID.randomUUID())) {
+            URI api = URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + "/api/");
+
+            var admin = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            assertEquals(200, send(admin, api, "POST", "auth/login",
+                    Map.of("username", "admin", "password", "AdminPass123!")).statusCode());
+            assertEquals(201, send(admin, api, "POST", "users",
+                    Map.of("username", "viewer1", "displayName", "使用者", "password", "OldPass123!", "role", "VIEWER")).statusCode());
+
+            var sessionA = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            var sessionB = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            assertEquals(200, send(sessionA, api, "POST", "auth/login",
+                    Map.of("username", "viewer1", "password", "OldPass123!")).statusCode());
+            assertEquals(200, send(sessionB, api, "POST", "auth/login",
+                    Map.of("username", "viewer1", "password", "OldPass123!")).statusCode());
+
+            // 错误当前密码返回 400（避免前端误判会话失效），短密码与相同密码返回 400
+            assertEquals(400, send(sessionA, api, "POST", "auth/password",
+                    Map.of("currentPassword", "WrongPass!", "newPassword", "NewPass456!")).statusCode());
+            assertEquals(400, send(sessionA, api, "POST", "auth/password",
+                    Map.of("currentPassword", "OldPass123!", "newPassword", "short")).statusCode());
+            assertEquals(400, send(sessionA, api, "POST", "auth/password",
+                    Map.of("currentPassword", "OldPass123!", "newPassword", "OldPass123!")).statusCode());
+
+            // 改密成功：保留 sessionA，撤销 sessionB
+            assertEquals(200, send(sessionA, api, "POST", "auth/password",
+                    Map.of("currentPassword", "OldPass123!", "newPassword", "NewPass456!")).statusCode());
+            assertEquals(200, send(sessionA, api, "GET", "studio", null).statusCode());
+            assertEquals(401, send(sessionB, api, "GET", "studio", null).statusCode());
+
+            // 旧密码失败，新密码成功
+            var fresh = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            assertEquals(401, send(fresh, api, "POST", "auth/login",
+                    Map.of("username", "viewer1", "password", "OldPass123!")).statusCode());
+            assertEquals(200, send(fresh, api, "POST", "auth/login",
+                    Map.of("username", "viewer1", "password", "NewPass456!")).statusCode());
+
+            // 连续失败 3 次后触发 429 限流（即使第 4 次密码正确也拦截），不影响同 IP 其他账号登录
+            var attacker = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            for (int i = 0; i < 3; i++) {
+                assertEquals(401, send(attacker, api, "POST", "auth/login",
+                        Map.of("username", "viewer1", "password", "BadPass" + i + "!")).statusCode());
+            }
+            var locked = send(attacker, api, "POST", "auth/login",
+                    Map.of("username", "viewer1", "password", "NewPass456!"));
+            assertEquals(429, locked.statusCode(), locked::body);
+
+            var adminFresh = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            assertEquals(200, send(adminFresh, api, "POST", "auth/login",
+                    Map.of("username", "admin", "password", "AdminPass123!")).statusCode());
+
+            var auditLogs = send(adminFresh, api, "GET", "audit-logs?limit=50", null);
+            assertEquals(200, auditLogs.statusCode());
+            assertTrue(auditLogs.body().contains("PASSWORD_CHANGE"), auditLogs::body);
+            assertTrue(auditLogs.body().contains("DENIED"), auditLogs::body);
+        }
+    }
+
+    @Test
+    void disablesDemoSeedingAndDemoEndpointWhenConfigured(@TempDir Path workspace) throws Exception {
+        try (var context = (ServletWebServerApplicationContext) SpringApplication.run(AgentHubApplication.class,
+                "--server.port=0", "--server.address=127.0.0.1", "--agenthub.dashscope-key=",
+                "--agenthub.model-base-url=", "--agenthub.workspace=" + workspace,
+                "--agenthub.http-origin=", "--agenthub.query.url=", "--agenthub.mcp-endpoint=",
+                "--agenthub.demo.enabled=false",
+                "--spring.datasource.username=sa", "--spring.datasource.password=",
+                "--spring.datasource.url=jdbc:h2:mem:" + UUID.randomUUID())) {
+            URI api = URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + "/api/");
+            var client = HttpClient.newHttpClient();
+            var studioResp = send(client, api, "GET", "studio", null);
+            assertEquals(200, studioResp.statusCode());
+            JsonNode studio = json.readTree(studioResp.body());
+            assertEquals(0, studio.path("agents").size(), studio::toString);
+            assertEquals(0, studio.path("capabilities").size(), studio::toString);
+            assertEquals(0, studio.path("drafts").size(), studio::toString);
+            assertEquals(0, studio.path("releases").size(), studio::toString);
+
+            var evalsResp = send(client, api, "GET", "evals", null);
+            assertEquals(200, evalsResp.statusCode());
+            assertEquals(0, json.readTree(evalsResp.body()).size(), evalsResp::body);
+
+            assertEquals(404, send(client, api, "GET", "demo/report?station=ST-001", null).statusCode());
+        }
+    }
+
     private JsonNode awaitRun(HttpClient client, URI api, String runId) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         while (System.nanoTime() < deadline) {

@@ -9,4 +9,7 @@ import java.util.List;
 public interface CapabilityUsage {
     /** 引用了该能力的智能体名称；没有被引用时返回空列表。 */
     List<String> agentsUsing(String capabilityId);
+
+    /** 引用了该能力的其他用户的智能体名称；用于从共享收紧为私有时检查悬空引用。 */
+    List<String> otherOwnersAgentsUsing(String capabilityId, String ownerId);
 }

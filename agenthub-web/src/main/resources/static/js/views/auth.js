@@ -43,6 +43,31 @@ export function renderLogin(container, onSuccess) {
   setTimeout(() => userInput.focus(), 40);
 }
 
+export function openChangePasswordDrawer() {
+  drawer({
+    title: '修改密码',
+    description: '修改成功后，当前会话保持有效，其他设备上的登录会话将自动下线。',
+    submitText: '确认修改',
+    content: h('div', { class: 'form' },
+      field('当前密码', input('currentPassword', { type: 'password', autocomplete: 'current-password', maxlength: 128, placeholder: '输入当前密码' })),
+      field('新密码', input('newPassword', { type: 'password', autocomplete: 'new-password', maxlength: 128, placeholder: '至少 8 位' })),
+      field('确认新密码', input('confirmPassword', { type: 'password', autocomplete: 'new-password', maxlength: 128, placeholder: '再次输入新密码' }))),
+    async onSubmit(form) {
+      const currentPassword = form.get('currentPassword') ?? '';
+      const newPassword = form.get('newPassword') ?? '';
+      const confirmPassword = form.get('confirmPassword') ?? '';
+      if (newPassword.length < 8) throw new Error('新密码长度须为 8 至 128 位');
+      if (newPassword === currentPassword) throw new Error('新密码不能与当前密码相同');
+      if (newPassword !== confirmPassword) throw new Error('两次输入的新密码不一致');
+      await api('/auth/password', {
+        method: 'POST',
+        body: { currentPassword, newPassword },
+      });
+      toast('密码已修改，其他会话已下线');
+    },
+  });
+}
+
 function openUserDrawer(existing, onSaved) {
   const editing = Boolean(existing);
   const roleSelect = select('role', [
