@@ -1,7 +1,7 @@
 /* 智能体：列表、详情与新建、编辑抽屉。 */
 import { api } from '../api.js';
 import {
-  h, icon, tag, kindTag, visibilityTag, relativeTime, absoluteTime, badge, drawer, confirmDialog, field, select, input, textarea, empty, notFound, alert, toast,
+  h, icon, tag, kindTag, visibilityTag, relativeTime, absoluteTime, badge, drawer, confirmDialog, field, select, input, textarea, empty, notFound, alert, copyText, toast,
 } from '../ui.js';
 
 const GRANT_KEY = 'agenthub.agent.grants';
@@ -197,6 +197,30 @@ function openEditor(ctx, agent) {
     grantAccessBox.hidden = visSelect.value !== 'RESTRICTED';
   });
 
+  const sandboxStatus = data.sandbox ?? { dockerEnabled: false };
+  const serverDockerReady = Boolean(sandboxStatus.dockerEnabled);
+  const sandboxChecked = editing && Boolean(agent.sandboxEnabled);
+  const sandboxDisabled = !serverDockerReady && !sandboxChecked;
+  const sandboxSpecText = serverDockerReady
+    ? `镜像：${sandboxStatus.image || 'python:3.12-slim'} · 网络：${sandboxStatus.network || 'none'} · 内存：${sandboxStatus.memoryMb ?? 512} MiB · CPU：${sandboxStatus.cpus ?? 1} 核`
+    : '服务端尚未启用 Docker 沙箱（启动参数加 --agenthub.sandbox.docker.enabled=true 或设置环境变量 AGENTHUB_DOCKER_SANDBOX_ENABLED=true 并确保 Docker Daemon 可用）。';
+  const sandboxSection = h('div', { class: 'form-section' },
+    h('h3', { class: 'section-title' }, '代码执行沙箱（Docker）'),
+    h('label', { class: 'builtin-option', style: sandboxDisabled ? { opacity: '.65', cursor: 'not-allowed' } : null },
+      h('input', {
+        type: 'checkbox',
+        name: 'sandboxEnabled',
+        value: 'true',
+        checked: sandboxChecked,
+        disabled: sandboxDisabled,
+      }),
+      h('div', { class: 'builtin-body' },
+        h('div', { class: 'builtin-title' }, '允许在隔离 Docker 容器中执行技能脚本',
+          ' ',
+          tag(serverDockerReady ? '服务端已就绪' : '服务端未启用', serverDockerReady ? 'ok' : 'neutral')),
+        h('div', { class: 'builtin-desc' }, '开启后，AgentScope 会将技能包投影至临时隔离容器并开放沙箱内 execute 工具，用于运行 scripts/*.py 等脚本。默认禁用网络且限制资源。'),
+        h('div', { class: 'field-hint', style: { marginTop: '4px' } }, sandboxSpecText))));
+
   drawer({
     title: editing ? '编辑智能体' : '新建智能体',
     description: editing
@@ -225,6 +249,7 @@ function openEditor(ctx, agent) {
         h('h3', { class: 'section-title' }, '可委派领域专家（子智能体）'),
         h('p', { class: 'field-hint', style: { marginTop: '-6px' } }, '勾选后，本智能体将作为总控，按业务问题实时调度所选专家协同完成任务。每位专家独立使用其自身绑定的模型、技能与权限。'),
         subAgentList),
+      sandboxSection,
       builtinCatalog.length ? h('div', { class: 'form-section' },
         h('h3', { class: 'section-title' }, '内置基础工具'),
         h('p', { class: 'field-hint', style: { marginTop: '-6px' } }, '平台自带的纯计算与格式化工具，不连接外部系统，草稿试跑同样可用。'),
@@ -245,6 +270,7 @@ function openEditor(ctx, agent) {
         builtinTools: form.getAll('builtinTools'),
         subAgentIds: form.getAll('subAgentIds'),
         modelProfileId: form.get('modelProfileId') ?? '',
+        sandboxEnabled: Boolean(form.get('sandboxEnabled')),
         ...(authEnabled ? {
           visibility: vis,
           allowedRoles: vis === 'RESTRICTED' ? form.getAll('allowedRoles') : [],
@@ -328,11 +354,11 @@ export function AgentsList(el, ctx) {
     const list = data.agents.filter(agent => !query || agent.name.toLowerCase().includes(query));
     const table = h('table', { class: 'table agent-table' },
       h('colgroup', {},
-        h('col', {}),
-        h('col', { style: { width: '200px' } }),
-        h('col', { style: { width: '140px' } }),
-        h('col', { style: { width: '190px' } }),
-        h('col', { style: { width: '215px' } })),
+        h('col', { style: { width: '30%' } }),
+        h('col', { style: { width: '19%' } }),
+        h('col', { style: { width: '15%' } }),
+        h('col', { style: { width: '18%' } }),
+        h('col', { style: { width: '180px' } })),
       h('thead', {}, h('tr', {},
         h('th', {}, '名称'),
         h('th', {}, '技能版本'),
@@ -356,7 +382,7 @@ export function AgentsList(el, ctx) {
           h('td', { class: 'cell-nowrap' },
             h('span', { class: 'badge', 'data-tone': model.tone, title: model.detail }, model.label),
             model.sub && h('div', { class: 'cell-sub truncate mono', title: model.detail }, model.sub)),
-          h('td', {}, (agent.capabilityIds.length || agent.builtinTools?.length || agent.subAgentIds?.length)
+          h('td', {}, (agent.capabilityIds.length || agent.builtinTools?.length || agent.subAgentIds?.length || agent.sandboxEnabled)
             ? h('div', { class: 'cap-tags' }, [
               ...agent.capabilityIds.map(id => {
                 const capability = data.capabilities.find(item => item.id === id);
@@ -364,6 +390,7 @@ export function AgentsList(el, ctx) {
               }),
               agent.builtinTools?.length ? tag(`内置 ×${agent.builtinTools.length}`, 'accent') : null,
               agent.subAgentIds?.length ? tag(`专家 ×${agent.subAgentIds.length}`, 'info') : null,
+              agent.sandboxEnabled ? tag('Docker 沙箱', 'warn') : null,
             ])
             : h('span', { class: 'muted' }, '未绑定')),
           h('td', { class: 'cell-actions' }, h('button', {
@@ -386,6 +413,8 @@ export function AgentDetail(el, ctx, [id]) {
   const canManage = ctx.canManage(agent);
   ctx.setActions(
     h('button', { class: 'btn primary', onclick: () => ctx.openRunDrawer({ agentId: agent.id }) }, icon('play'), '运行'),
+    h('button', { class: 'btn secondary', onclick: () => copyText(agent.id, '已复制智能体调用 ID') }, icon('copy', 14), '复制调用 ID'),
+    h('a', { class: 'btn ghost', href: '#/api-keys' }, icon('key', 14), 'API 接入'),
     ...(canManage ? [
       h('button', { class: 'btn secondary', onclick: () => openEditor(ctx, agent) }, '编辑'),
       h('button', { class: 'btn ghost', onclick: () => remove(ctx, agent, () => ctx.navigate('/agents')) }, '删除'),
@@ -409,7 +438,7 @@ export function AgentDetail(el, ctx, [id]) {
     h('div', { class: 'card-body flush' }, runs.length
       ? h('div', { class: 'item-list' }, runs.map(run => h('a', { class: 'item', href: '#/runs/' + run.id },
         h('div', { class: 'item-body' },
-          h('div', { class: 'item-title truncate' }, run.task),
+          h('div', { class: 'item-title truncate', title: run.task }, run.task),
           h('div', { class: 'item-desc' }, relativeTime(run.createdAt))),
         badge(run.status))))
       : h('div', { class: 'trace-empty' }, '还没有运行记录')));
@@ -437,7 +466,7 @@ export function AgentDetail(el, ctx, [id]) {
         return h('a', { class: 'item', href: '#/agents/' + encodeURIComponent(sub.id) },
           h('div', { class: 'item-body' },
             h('div', { class: 'item-title' }, h('span', {}, sub.name), tag(subModel.label, subModel.tone)),
-            h('div', { class: 'item-desc truncate' }, sub.description || sub.instructions || '无描述')),
+            h('div', { class: 'item-desc truncate', title: sub.description || sub.instructions || '' }, sub.description || sub.instructions || '无描述')),
           icon('chevronRight', 14));
       }))))
     : null;
@@ -493,6 +522,22 @@ export function AgentDetail(el, ctx, [id]) {
           : null))
     : null;
 
+  const sandboxStatus = data.sandbox ?? { dockerEnabled: false };
+  const sandboxCard = h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('div', { class: 'card-title' }, '代码执行沙箱')),
+    h('div', { class: 'card-body' },
+      h('div', { class: 'item-title' },
+        agent.sandboxEnabled
+          ? tag('已启用（Docker 隔离容器）', sandboxStatus.dockerEnabled ? 'ok' : 'warn')
+          : tag('未启用', 'neutral')),
+      agent.sandboxEnabled
+        ? h('div', { class: 'item-desc mono', style: { marginTop: '6px' } },
+          sandboxStatus.dockerEnabled
+            ? `${sandboxStatus.image} · network=${sandboxStatus.network} · ${sandboxStatus.memoryMb} MiB · ${sandboxStatus.cpus} CPU`
+            : '当前服务端未开启 agenthub.sandbox.docker.enabled，执行前请先启用 Docker 沙箱')
+        : h('div', { class: 'item-desc', style: { marginTop: '6px' } },
+          '仅允许调用已授权工具与读取技能文档，不可执行技能包内的 Python/Shell 脚本。')));
+
   el.append(h('div', { class: 'detail' },
     h('a', { class: 'back', href: '#/agents' }, icon('chevronLeft'), '智能体'),
     h('div', { class: 'detail-title-row' },
@@ -501,5 +546,5 @@ export function AgentDetail(el, ctx, [id]) {
         ctx.authEnabled() ? visibilityTag(agent.visibility) : null)),
     h('div', { class: 'grid-2' },
       h('div', { class: 'stack' }, instructionCard, subAgentsCard, runsCard),
-      h('div', { class: 'stack' }, accessCard, modelCard, releaseCard, builtinCard, capabilityCard))));
+      h('div', { class: 'stack' }, accessCard, modelCard, releaseCard, sandboxCard, builtinCard, capabilityCard))));
 }

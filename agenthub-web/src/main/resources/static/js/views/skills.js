@@ -20,6 +20,19 @@ const QUERIES_YAML_TEMPLATE = `queries:
 const SQL_TEMPLATE = `SELECT 1 AS ok
 WHERE '1' = :keyword
 `;
+const PYTHON_TEMPLATE = `#!/usr/bin/env python3
+"""技能脚本示例：在智能体启用 Docker 容器沙箱后，可通过 execute 工具运行。"""
+import sys
+
+
+def main() -> None:
+    args = sys.argv[1:]
+    print("Hello from AgentHub Docker Sandbox", args)
+
+
+if __name__ == "__main__":
+    main()
+`;
 
 function descriptionOf(markdown) {
   const match = /^---\n([\s\S]*?)\n---/.exec(markdown ?? '');
@@ -121,6 +134,7 @@ function openNewFileDrawer(existingPaths, onCreate) {
   const kind = select('kind', [
     ['sql', '查询 SQL（queries/<name>.sql）'],
     ['manifest', '查询清单（queries/queries.yaml）'],
+    ['python', 'Python 脚本（scripts/<name>.py）'],
     ['custom', '自定义文本文件'],
   ], 'sql');
   const pathInput = input('path', { value: 'queries/sample_query.sql', maxlength: 200, placeholder: 'queries/by_station.sql' });
@@ -131,7 +145,14 @@ function openNewFileDrawer(existingPaths, onCreate) {
       pathInput.readOnly = true;
     } else if (kindSelect.value === 'sql') {
       pathInput.readOnly = false;
-      if (pathInput.value === 'queries/queries.yaml') pathInput.value = 'queries/sample_query.sql';
+      if (pathInput.value === 'queries/queries.yaml' || pathInput.value.startsWith('scripts/')) {
+        pathInput.value = 'queries/sample_query.sql';
+      }
+    } else if (kindSelect.value === 'python') {
+      pathInput.readOnly = false;
+      if (!pathInput.value.startsWith('scripts/') || !pathInput.value.endsWith('.py')) {
+        pathInput.value = 'scripts/main.py';
+      }
     } else {
       pathInput.readOnly = false;
       pathInput.value = '';
@@ -144,7 +165,7 @@ function openNewFileDrawer(existingPaths, onCreate) {
     submitText: '创建文件',
     content: h('div', { class: 'form' },
       field('文件类型', kind),
-      field('相对路径', pathInput, { hint: '例如 queries/queries.yaml 或 queries/report_by_name.sql。' })),
+      field('相对路径', pathInput, { hint: '例如 queries/queries.yaml、queries/report_by_name.sql 或 scripts/main.py。' })),
     async onSubmit(form) {
       const path = form.get('path').trim();
       if (!path) throw new Error('请填写文件路径');
@@ -152,7 +173,7 @@ function openNewFileDrawer(existingPaths, onCreate) {
       if (existingPaths.has(path)) throw new Error('该文件已存在');
       const content = path === 'queries/queries.yaml'
         ? QUERIES_YAML_TEMPLATE
-        : (path.endsWith('.sql') ? SQL_TEMPLATE : '');
+        : (path.endsWith('.sql') ? SQL_TEMPLATE : (path.endsWith('.py') ? PYTHON_TEMPLATE : ''));
       onCreate(path, content);
     },
   });
@@ -334,9 +355,15 @@ export async function SkillDetail(el, ctx, [name]) {
       authEnabled && canManageDraft && draft ? h('div', { style: { width: '116px' } }, visWrap) : null,
       h('button', {
         class: 'btn secondary', disabled: !ctx.data.agents.length, title: ctx.data.agents.length ? '' : '请先创建智能体',
-        onclick: () => ctx.openRunDrawer(draft && ctx.can('build')
-          ? { draftName: name, agentId: ctx.data.agents[0]?.id }
-          : { agentId: ctx.data.agents[0]?.id }),
+        onclick: () => {
+          const hasScript = draft
+            ? draftResourcePaths().some(p => p.endsWith('.py') || p.endsWith('.sh'))
+            : Object.keys(pack()?.resources ?? {}).some(p => p.endsWith('.py') || p.endsWith('.sh'));
+          const preferredAgent = (hasScript ? ctx.data.agents.find(a => a.sandboxEnabled) : null) ?? ctx.data.agents[0];
+          ctx.openRunDrawer(draft && ctx.can('build')
+            ? { draftName: name, agentId: preferredAgent?.id }
+            : { agentId: preferredAgent?.id });
+        },
       }, icon('play'), draft && ctx.can('build') ? '试运行草稿' : '运行'),
       draft && canManageDraft && h('button', {
         class: 'btn secondary', disabled: !dirty, title: dirty ? '' : '没有需要保存的修改',

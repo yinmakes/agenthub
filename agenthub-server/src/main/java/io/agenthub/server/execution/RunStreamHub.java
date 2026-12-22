@@ -18,6 +18,40 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 class RunStreamHub {
     private static final long STREAM_TIMEOUT_MS = Duration.ofMinutes(4).toMillis();
     private final ConcurrentHashMap<String, Set<SseEmitter>> subscribers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Set<RunListener>> listeners = new ConcurrentHashMap<>();
+
+    interface RunListener {
+        default void onDelta(String replyId, String text) {}
+
+        default void onDone(ExecutionService.Run finalRun) {}
+    }
+
+    void addListener(String runId, RunListener listener) {
+        if (listener == null) return;
+        listeners.computeIfAbsent(runId, k -> ConcurrentHashMap.newKeySet()).add(listener);
+    }
+
+    void removeListener(String runId, RunListener listener) {
+        if (listener == null) return;
+        Set<RunListener> set = listeners.get(runId);
+        if (set == null) return;
+        set.remove(listener);
+        if (set.isEmpty()) {
+            listeners.remove(runId, set);
+        }
+    }
+
+    SseEmitter registerBeforeStart(String runId, ExecutionService.Run initialState) {
+        var emitter = new SseEmitter(STREAM_TIMEOUT_MS);
+        Set<SseEmitter> set = subscribers.computeIfAbsent(runId, k -> ConcurrentHashMap.newKeySet());
+        set.add(emitter);
+        Runnable cleanup = () -> remove(runId, set, emitter);
+        emitter.onCompletion(cleanup);
+        emitter.onTimeout(cleanup);
+        emitter.onError(ex -> cleanup.run());
+        send(runId, set, emitter, "snapshot", initialState);
+        return emitter;
+    }
 
     SseEmitter subscribe(String runId, ExecutionService.Run initialState) {
         var emitter = new SseEmitter(STREAM_TIMEOUT_MS);
@@ -50,21 +84,42 @@ class RunStreamHub {
 
     void publishDelta(String runId, String replyId, String text) {
         broadcast(runId, "delta", Map.of("replyId", replyId == null ? "" : replyId, "text", text));
+        Set<RunListener> ls = listeners.get(runId);
+        if (ls != null && !ls.isEmpty()) {
+            for (RunListener listener : ls) {
+                try {
+                    listener.onDelta(replyId, text);
+                } catch (Exception ignored) {
+                    // 单个监听器异常不影响其他订阅方
+                }
+            }
+        }
     }
 
     void publishDone(String runId, ExecutionService.Run finalRun) {
         Set<SseEmitter> set = subscribers.remove(runId);
-        if (set == null || set.isEmpty()) return;
-        for (SseEmitter emitter : set) {
-            try {
-                emitter.send(SseEmitter.event().name("done").data(finalRun));
-            } catch (IOException | IllegalStateException ignored) {
-                // 忽略已断开的订阅者
-            } finally {
+        if (set != null && !set.isEmpty()) {
+            for (SseEmitter emitter : set) {
                 try {
-                    emitter.complete();
-                } catch (IllegalStateException ignored) {
-                    // 忽略重复关闭
+                    emitter.send(SseEmitter.event().name("done").data(finalRun));
+                } catch (IOException | IllegalStateException ignored) {
+                    // 忽略已断开的订阅者
+                } finally {
+                    try {
+                        emitter.complete();
+                    } catch (IllegalStateException ignored) {
+                        // 忽略重复关闭
+                    }
+                }
+            }
+        }
+        Set<RunListener> ls = listeners.remove(runId);
+        if (ls != null && !ls.isEmpty()) {
+            for (RunListener listener : ls) {
+                try {
+                    listener.onDone(finalRun);
+                } catch (Exception ignored) {
+                    // 忽略已断开的监听器
                 }
             }
         }
@@ -84,6 +139,7 @@ class RunStreamHub {
                 }
             }
         }
+        listeners.clear();
     }
 
     private void broadcast(String runId, String name, Object payload) {

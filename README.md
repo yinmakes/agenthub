@@ -30,6 +30,8 @@ AgentHub 是一个独立运行的 Java 智能体工作台，基于 **Java 21**�
   - 内置确定性回归评测集（`eval_runs` / `eval_case_results`），支持任意运行「一键转为评测用例」、草稿回归测试与基线对比。
   - 支持 `ADMIN` / `BUILDER` / `VIEWER` 三级 RBAC、`HttpOnly; SameSite=Lax` 会话、关键操作审计日志及全角色个人对话隔离。
   - **资源归属与可见性授权**：开启登录后，技能、能力与智能体默认归属创建人且为 `PRIVATE`（历史/演示数据为 `SHARED`），支持切换 `PRIVATE` / `SHARED`（智能体额外支持 `RESTRICTED` 按用户或角色精准授权）；收紧可见范围前自动检查其他用户引用，撤销授权立即生效。
+  - **开放 API Key 接入（`/api/v1/**`）**：控制台「API 接入」（`#/api-keys`）支持创建、按智能体限定范围、启停、过期与删除 API Key（数据库仅存 SHA-256 哈希，明文仅创建时展示一次）。外部系统与 OpenAI SDK 可通过 `Authorization: Bearer ahk_...` 或 `X-API-Key` 调用 `GET /api/v1/agents`、`GET /api/v1/models`、`POST /api/v1/agents/{id}/invoke`、`POST /api/v1/chat/completions`（均支持同步与 SSE 流式）及 `GET /api/v1/runs/{id}`；实际可调用范围取 Key 授权与归属账号实时权限的交集。
+  - 演示数据开关：`AGENTHUB_DEMO_ENABLED=false` 可关闭启动期演示数据注入与 `/api/demo/report`。
 
 ---
 
@@ -47,7 +49,7 @@ Windows 本机 Maven 路径与参数：
 - Maven：`D:\dev\apache-maven-3.9.16\bin\mvn.cmd`
 - 常用参数：`-B -ntp -s D:\dev\apache-maven-3.9.16\conf\settings.xml -Dmaven.repo.local=D:\dev\maven-repository`
 
-默认使用 `data/catalog.mv.db`（H2）保存配置、多轮对话、运行记录、Trace 事件、评测报告、加密凭据及用户/审计数据，单次运行临时目录位于 `data/workspaces/`（结束后自动清理）。启动时由 **Flyway** 自动执行 `deploy/db/migration/V001__catalog.sql` 至 `V007__subagents.sql`（启用 `baseline-on-migrate`，兼容历史库平滑升级）。
+默认使用 `data/catalog.mv.db`（H2）保存配置、多轮对话、运行记录、Trace 事件、评测报告、加密凭据及用户/审计/API Key 数据，单次运行临时目录位于 `data/workspaces/`（结束后自动清理）。启动时由 **Flyway** 自动执行 `deploy/db/migration/V001__catalog.sql` 至 `V008__api_keys.sql`（启用 `baseline-on-migrate`，兼容历史库平滑升级）。
 
 切换 **PostgreSQL** 生产库时，先准备专用数据库与账号，再配置环境变量 `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD`。
 
@@ -71,7 +73,7 @@ Windows 本机 Maven 路径与参数：
 
 | 目的 | 启动环境变量 | 说明 |
 | --- | --- | --- |
-| 数据库 | `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD` | 默认使用本地 H2 `data/catalog.mv.db`；配置后切换 PostgreSQL，由 Flyway 自动迁移 `V001`–`V007` |
+| 数据库 | `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD` | 默认使用本地 H2 `data/catalog.mv.db`；配置后切换 PostgreSQL，由 Flyway 自动迁移 `V001`–`V008` |
 | OpenAI 兼容模型 | `AGENTHUB_MODEL_BASE_URL`（默认空）、`AGENTHUB_MODEL`（默认 `qwen-27b`）、`AGENTHUB_MODEL_COMPLETIONS_PATH`（默认 `/v1/chat/completions`）、`AGENTHUB_MODEL_API_KEY`（默认空） | 优先于 DashScope，启用 SSE 真流式推理、Token 用量采集与 AI 技能草稿；未配置且无 DashScope Key 时使用离线演示模式 |
 | DashScope 模型 | `DASHSCOPE_API_KEY`、`AGENTHUB_MODEL` | 配置后启用 DashScope 流式推理与 AI 技能草稿 |
 | HTTP | `AGENTHUB_HTTP_ORIGIN`、可选 `AGENTHUB_HTTP_TOKEN` | 登记能力时可自定义服务地址、方法、鉴权、请求头、请求体模板和响应路径；留空沿用部署默认来源。`{{参数名}}` 自动转为工具参数 |
@@ -80,6 +82,7 @@ Windows 本机 Maven 路径与参数：
 | 加密主密钥 | `AGENTHUB_SECRET_KEY`（可选） | 用于 AES-256-GCM 加密模型与能力凭据；未配置时自动在 `data/workspaces/.secret.key` 生成并复用 |
 | 登录鉴权与审计 | `AGENTHUB_AUTH_ENABLED`（默认 `false`）、`AGENTHUB_ADMIN_USER`、`AGENTHUB_ADMIN_PASSWORD`（≥8 位）、`AGENTHUB_SESSION_HOURS`（默认 `24`）、`AGENTHUB_LOGIN_MAX_ATTEMPTS`（默认 `5`）、`AGENTHUB_LOGIN_WINDOW_MINUTES`（默认 `15`）、`AGENTHUB_LOGIN_LOCK_MINUTES`（默认 `15`）、`AGENTHUB_ALLOWED_ORIGINS` | 开启后启用多账号登录、`HttpOnly; SameSite=Lax` 会话、自助改密（`POST /api/auth/password`，保留当前会话并下线其他设备）、登录失败限流（429）、定时过期会话清理及操作审计日志 |
 | 演示数据开关 | `AGENTHUB_DEMO_ENABLED`（默认 `true`） | 设为 `false` 时禁用启动期 `DemoCatalog` 演示数据注入并关闭 `GET /api/demo/report` 接口，适合生产环境 |
+| Docker 容器沙箱 | `AGENTHUB_DOCKER_SANDBOX_ENABLED`（默认 `false`）、`AGENTHUB_DOCKER_SANDBOX_IMAGE`（默认 `python:3.12-slim`）、`AGENTHUB_DOCKER_SANDBOX_NETWORK`（默认 `none`）、`AGENTHUB_DOCKER_SANDBOX_MEMORY_MB`（默认 `512`）、`AGENTHUB_DOCKER_SANDBOX_CPUS`（默认 `1`）、`AGENTHUB_DOCKER_SANDBOX_WORKSPACE_ROOT`（默认 `/workspace`）、`AGENTHUB_DOCKER_SANDBOX_ARGS`（默认 `--pids-limit=128,--security-opt=no-new-privileges`） | 开启后允许智能体按需启用 AgentScope 原生 Docker 沙箱执行技能包内的 `scripts/*.py` 等脚本；默认断网、限内存/CPU/PID、禁提权且单次运行结束自动销毁容器 |
 
 ---
 
@@ -108,6 +111,11 @@ LIMIT 20
 
 保存草稿与发布时都会校验参数一致性、`SqlGuard` 只读约束与工具名冲突。
 
+如需在技能包内携带并执行 Python 脚本（例如 `scripts/main.py`）：
+1. 确保宿主机 Docker Daemon 运行中，并提前拉取基础镜像（如 `docker pull python:3.12-slim` 或自定义带依赖镜像）；
+2. 启动服务时开启 `AGENTHUB_DOCKER_SANDBOX_ENABLED=true`（或 `--agenthub.sandbox.docker.enabled=true`）；
+3. 在智能体编辑页勾选「代码执行沙箱（Docker）」。运行时 AgentScope 会将技能目录投影至容器内 `<workspace-root>/published-skills/<skill-name>` 并放行沙箱内的 `execute` 工具，执行结束后自动销毁临时容器。
+
 ---
 
 ## 模块与代码组织
@@ -116,8 +124,8 @@ LIMIT 20
 | --- | --- |
 | `agenthub-server` | Spring Boot 启动与 HTTP API。业务包包括 `agent`（智能体定义、模型绑定与子专家 DAG 防环校验）、`plugin`（能力登记、HikariCP/HTTP/MCP 连接、`BuiltinToolCatalog` 与 `ToolAssembler` 工具/委派装配）、`skill`（草稿、`queries/` 在线编辑、发布与引用校验）、`execution`（排队、父子 `Run` 引擎、级联取消、SSE 实时流 `RunStreamHub`、多轮对话 `ConversationService` 与 `RunStore`）、`eval`（确定性回归集与基线对比）、`security`（Origin 校验、登录会话、RBAC 与操作审计）、`credential`（`SecretVault` 与环境凭据）、`storage`（`Catalog`）及 `config`（装配入口与演示数据）。 |
 | `agenthub-runtime` | `api`（`RunSpec`、`ConversationTurn`、`ModelConfig`、`RunEvent`、`RunResult`）、`agentscope`（Harness 生命周期、OpenAI 兼容 SSE 流式模型、DashScope 流式模型、Trace 脱敏截断与离线演示模型）、`skill`（技能包解析与 `SqlGuard`）、`source`（只读数据源接口）、`policy`（执行、试跑与多 Agent 委派限额）、`tool`（`ReadOnlyTool`、`DelegateTool`、`builtin` 内置工具、`query` / `http` / `jdbc` / `mcp` 适配器）。 |
-| `agenthub-web` | 无构建步骤、无外部依赖的原生前端，随 Server 打包。含 `index.html`、`style.css`、`js/app.js`（路由/权限/模型管理/侧栏收起）、`js/ui.js`（组件与 Markdown）、`js/chart.js`（原生 SVG 图表）及 `js/views/`（`chat.js`、`runs.js`、`evals.js`、`skills.js`、`agents.js`、`capabilities.js`、`auth.js`）。 |
-| `deploy` | 本地配置样例 [application-local.example.yml](deploy/application-local.example.yml) 与 `db/migration/V001`–`V007` Flyway 迁移脚本。 |
+| `agenthub-web` | 无构建步骤、无外部依赖的原生前端，随 Server 打包。含 `index.html`、`style.css`、`js/app.js`（路由/权限/模型管理/侧栏收起）、`js/ui.js`（组件与 Markdown）、`js/chart.js`（原生 SVG 图表）及 `js/views/`（`chat.js`、`runs.js`、`evals.js`、`skills.js`、`agents.js`、`capabilities.js`、`apiKeys.js`、`auth.js`）。 |
+| `deploy` | 本地配置样例 [application-local.example.yml](deploy/application-local.example.yml) 与 `db/migration/V001`–`V008` Flyway 迁移脚本。 |
 
 依赖方向严格为 `Server → Runtime`，架构边界由 `ArchitectureTest`（基于 `jdeps`）强校验。详情见 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [AGENTS.md](AGENTS.md)。
 

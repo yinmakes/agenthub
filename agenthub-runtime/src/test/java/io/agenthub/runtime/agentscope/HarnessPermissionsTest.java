@@ -38,6 +38,10 @@ class HarnessPermissionsTest {
 
             var context = HarnessRuntime.permissions(toolkit);
             assertEquals(Set.of("mcp_report-get_station"), context.getAllowRules().keySet());
+            assertFalse(context.getAllowRules().containsKey("execute"));
+
+            var sandboxContext = HarnessRuntime.permissions(toolkit, true);
+            assertEquals(Set.of("mcp_report-get_station", "execute"), sandboxContext.getAllowRules().keySet());
 
             var mcpTool = (ToolBase) toolkit.getTool("mcp_report-get_station");
             var allowed = new PermissionEngine(context).checkPermission(mcpTool, Map.of()).block();

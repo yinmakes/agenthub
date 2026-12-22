@@ -15,15 +15,20 @@ import io.agenthub.server.security.AccessControl.Actor;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.skill.SkillService.Release;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
@@ -52,11 +57,13 @@ public class ExecutionService implements ApplicationRunner {
     private final ThreadPoolTaskExecutor executor;
     private final RunExecutor runtime;
     private final Path workspace;
+    private final boolean dockerSandboxEnabled;
     private final ConcurrentHashMap<String, ActiveRun> activeRuns = new ConcurrentHashMap<>();
 
     ExecutionService(RunStore store, RunStreamHub streams, AgentService agents, SkillService skills,
                      CapabilityService capabilities, ToolAssembler tools, ThreadPoolTaskExecutor executor,
-                     RunExecutor runtime, @Value("${agenthub.workspace}") String workDir) {
+                     RunExecutor runtime, @Value("${agenthub.workspace}") String workDir,
+                     @Value("${agenthub.sandbox.docker.enabled:false}") boolean dockerSandboxEnabled) {
         this.store = store;
         this.streams = streams;
         this.agents = agents;
@@ -66,6 +73,7 @@ public class ExecutionService implements ApplicationRunner {
         this.executor = executor;
         this.runtime = runtime;
         this.workspace = Path.of(workDir).toAbsolutePath().normalize();
+        this.dockerSandboxEnabled = dockerSandboxEnabled;
     }
 
     @Override
@@ -169,10 +177,65 @@ public class ExecutionService implements ApplicationRunner {
 
     public Run enqueue(String agentId, String task, String draftName, String evalRunId, String ownerId,
                        String conversationId, List<ConversationTurn> history) {
+        return enqueueInternal(agentId, task, draftName, evalRunId, ownerId, conversationId, history, null, null).run();
+    }
+
+    Run enqueueWithListener(String agentId, String task, String draftName, String evalRunId, String ownerId,
+                            String conversationId, List<ConversationTurn> history,
+                            RunStreamHub.RunListener preListener) {
+        return enqueueInternal(agentId, task, draftName, evalRunId, ownerId, conversationId, history, preListener, null).run();
+    }
+
+    Run enqueueForOpenApi(String agentId, String task, List<ConversationTurn> history, Actor actor,
+                          RunStreamHub.RunListener preListener) {
+        agents.requireUsable(agentId, actor);
+        String ownerId = actor.authEnabled() ? actor.userId() : null;
+        return enqueueInternal(agentId, task, null, null, ownerId, null, history, preListener, null).run();
+    }
+
+    SseEmitter enqueueAndStream(String agentId, String task, List<ConversationTurn> history, Actor actor) {
+        agents.requireUsable(agentId, actor);
+        String ownerId = actor.authEnabled() ? actor.userId() : null;
+        return enqueueInternal(agentId, task, null, null, ownerId, null, history, null, Boolean.TRUE).emitter();
+    }
+
+    Run awaitCompletion(String runId, Duration timeout) {
+        var future = new CompletableFuture<Run>();
+        RunStreamHub.RunListener listener = new RunStreamHub.RunListener() {
+            @Override
+            public void onDone(Run finalRun) {
+                future.complete(finalRun);
+            }
+        };
+        streams.addListener(runId, listener);
+        try {
+            Run current = store.require(runId);
+            if (!List.of("QUEUED", "RUNNING").contains(current.status())) {
+                return current;
+            }
+            return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "智能体执行超时");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "等待智能体结果时中断");
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("等待智能体结果失败", e.getCause());
+        } finally {
+            streams.removeListener(runId, listener);
+        }
+    }
+
+    private EnqueueOutcome enqueueInternal(String agentId, String task, String draftName, String evalRunId, String ownerId,
+                                           String conversationId, List<ConversationTurn> history,
+                                           RunStreamHub.RunListener preListener, Boolean attachEmitter) {
         if (task == null || task.isBlank() || task.length() > 4000) {
             throw new IllegalArgumentException("任务须为 1 至 4000 字符");
         }
         var agent = agents.require(agentId);
+        if (agent.sandboxEnabled() && !dockerSandboxEnabled) {
+            throw new IllegalArgumentException("该智能体启用了 Docker 容器沙箱，但服务端未开启 agenthub.sandbox.docker.enabled");
+        }
         var release = skills.requireRelease(agent.releaseId());
         boolean draftRun = draftName != null && !draftName.isBlank();
         if (draftRun) {
@@ -190,6 +253,12 @@ public class ExecutionService implements ApplicationRunner {
                 null, null, null, null, null, null, evalRunId, ownerId, draftRun, conversationId,
                 null, 0, List.of());
         store.insertQueued(run, nowEpoch);
+        if (preListener != null) {
+            streams.addListener(run.id(), preListener);
+        }
+        SseEmitter emitter = Boolean.TRUE.equals(attachEmitter)
+                ? streams.registerBeforeStart(run.id(), run)
+                : null;
         long deadlineNanos = System.nanoTime() + RunPolicy.RUN_TIMEOUT.toNanos();
         var active = new ActiveRun(run.id(), deadlineNanos, new AtomicInteger(0));
         activeRuns.put(run.id(), active);
@@ -198,12 +267,15 @@ public class ExecutionService implements ApplicationRunner {
             active.future = executor.submit(() -> executeInline(run, active, safeHistory, true));
         } catch (RejectedExecutionException e) {
             activeRuns.remove(run.id(), active);
+            streams.removeListener(run.id(), preListener);
             store.complete(run.id(), "FAILED", null, null, "运行队列已满，请稍后重试",
                     Instant.now().toString(), 0L, null, null, null);
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "运行队列已满，请稍后重试");
         }
-        return run;
+        return new EnqueueOutcome(run, emitter);
     }
+
+    private record EnqueueOutcome(Run run, SseEmitter emitter) {}
 
     private List<SubAgentSpec> resolveSubAgents(Agent agent) {
         List<String> subIds = agent.subAgentIds();
@@ -244,6 +316,9 @@ public class ExecutionService implements ApplicationRunner {
         }
 
         Agent childAgent = agents.require(childAgentId);
+        if (childAgent.sandboxEnabled() && !dockerSandboxEnabled) {
+            throw new IllegalArgumentException("子智能体【" + childAgent.name() + "】启用了 Docker 容器沙箱，但服务端未开启 agenthub.sandbox.docker.enabled");
+        }
         Release childRelease = skills.requireRelease(childAgent.releaseId());
         boolean draftRun = Boolean.TRUE.equals(parentRun.isDraft());
         List<Capability> childCaps = childAgent.capabilityIds().stream()
@@ -310,7 +385,7 @@ public class ExecutionService implements ApplicationRunner {
                     ? null
                     : (childAgentId, subTask, subContext) -> executeSubAgent(queued, active, childAgentId, subTask, subContext);
             var result = runtime.execute(spec, snapshot.tools(), snapshot.agent().builtinTools(),
-                    snapshot.agent().modelProfileId(), subAgents, invoker,
+                    snapshot.agent().modelProfileId(), snapshot.agent().sandboxEnabled(), subAgents, invoker,
                     trace -> {
                         if (active.cancelled.get()) return;
                         try {

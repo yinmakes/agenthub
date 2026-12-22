@@ -2,7 +2,9 @@ package io.agenthub.server.config;
 
 import io.agenthub.runtime.agentscope.AgentScopeModels;
 import io.agenthub.runtime.agentscope.HarnessRuntime;
+import io.agenthub.runtime.api.DockerSandboxConfig;
 import io.agenthub.runtime.api.ModelConfig;
+import io.agenthub.runtime.api.RunSpec;
 import io.agenthub.server.agent.AgentService;
 import io.agenthub.server.agent.ModelProfileLookup;
 import io.agenthub.server.credential.RuntimeCredentials;
@@ -10,7 +12,10 @@ import io.agenthub.server.execution.RunExecutor;
 import io.agenthub.server.plugin.CapabilityUsage;
 import io.agenthub.server.plugin.ToolAssembler;
 import io.agenthub.server.skill.SkillUsage;
+import java.util.Arrays;
+import java.util.List;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -68,11 +73,32 @@ class RuntimeConfiguration {
     }
 
     @Bean
-    RunExecutor runExecutor(HarnessRuntime runtime, ToolAssembler tools, ModelSettingsService modelSettings) {
-        return (spec, granted, builtinTools, modelProfileId, subAgents, subAgentInvoker, onEvent, onDelta) -> {
+    DockerSandboxConfig dockerSandboxConfig(
+            @Value("${agenthub.sandbox.docker.enabled:false}") boolean enabled,
+            @Value("${agenthub.sandbox.docker.image:python:3.12-slim}") String image,
+            @Value("${agenthub.sandbox.docker.workspace-root:/workspace}") String workspaceRoot,
+            @Value("${agenthub.sandbox.docker.network:none}") String network,
+            @Value("${agenthub.sandbox.docker.memory-mb:512}") int memoryMb,
+            @Value("${agenthub.sandbox.docker.cpus:1}") long cpus,
+            @Value("${agenthub.sandbox.docker.additional-run-args:--pids-limit=128,--security-opt=no-new-privileges}") String additionalRunArgs) {
+        List<String> args = Arrays.stream(additionalRunArgs.split(","))
+                .map(String::strip)
+                .filter(s -> !s.isEmpty())
+                .toList();
+        return new DockerSandboxConfig(enabled, image, workspaceRoot, network, memoryMb, cpus, args);
+    }
+
+    @Bean
+    RunExecutor runExecutor(HarnessRuntime runtime, ToolAssembler tools, ModelSettingsService modelSettings,
+                            DockerSandboxConfig dockerSandbox) {
+        return (spec, granted, builtinTools, modelProfileId, sandboxEnabled, subAgents, subAgentInvoker, onEvent, onDelta) -> {
             ModelConfig resolved = modelSettings.resolveForRun(modelProfileId);
-            return runtime.execute(resolved == null ? spec : spec.withModel(resolved),
-                    tools.assemble(granted, spec.skill(), builtinTools, subAgents, subAgentInvoker), onEvent, onDelta);
+            RunSpec effective = resolved == null ? spec : spec.withModel(resolved);
+            if (sandboxEnabled && dockerSandbox.enabled()) {
+                effective = effective.withSandbox(dockerSandbox);
+            }
+            return runtime.execute(effective,
+                    tools.assemble(granted, effective.skill(), builtinTools, subAgents, subAgentInvoker), onEvent, onDelta);
         };
     }
 

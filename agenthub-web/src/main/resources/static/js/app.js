@@ -8,6 +8,7 @@ import { AgentsList, AgentDetail } from './views/agents.js';
 import { Capabilities } from './views/capabilities.js';
 import { EvalsList, EvalRunDetail } from './views/evals.js';
 import { renderLogin, AdminView, openChangePasswordDrawer } from './views/auth.js';
+import { ApiKeysView } from './views/apiKeys.js';
 
 const ROUTES = [
   { pattern: /^\/chat$/, nav: '/chat', title: '对话', subtitle: '与智能体进行多轮交互式问答，支持实时流式输出与图表展示', view: ChatWorkbench },
@@ -21,10 +22,11 @@ const ROUTES = [
   { pattern: /^\/agents$/, nav: '/agents', title: '智能体', subtitle: '把技能版本与能力组合成一个可运行的助手', view: AgentsList },
   { pattern: /^\/agents\/([^/]+)$/, nav: '/agents', title: '智能体详情', view: AgentDetail },
   { pattern: /^\/capabilities$/, nav: '/capabilities', title: '能力接入', subtitle: '能力是智能体可调用的连接：HTTP 接口、数据库、MCP 服务', view: Capabilities },
+  { pattern: /^\/api-keys$/, nav: '/api-keys', title: 'API 接入', subtitle: '管理开放 API Key，供外部系统或 OpenAI SDK 调用已构建的智能体', view: ApiKeysView },
   { pattern: /^\/admin$/, nav: '/admin', title: '系统管理', subtitle: '管理团队成员、角色权限与操作审计日志', view: AdminView },
 ];
 const LEGACY = { run: '/runs', skills: '/skills', agents: '/agents', capabilities: '/capabilities' };
-const NAV_ICON = { '/chat': 'chat', '/runs': 'runs', '/evals': 'evals', '/skills': 'skills', '/agents': 'agents', '/capabilities': 'plug', '/admin': 'shield' };
+const NAV_ICON = { '/chat': 'chat', '/runs': 'runs', '/evals': 'evals', '/skills': 'skills', '/agents': 'agents', '/capabilities': 'plug', '/api-keys': 'key', '/admin': 'shield' };
 
 const shell = document.querySelector('.shell');
 const authRoot = document.getElementById('auth-root');

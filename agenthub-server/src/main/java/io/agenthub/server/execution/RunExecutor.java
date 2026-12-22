@@ -14,6 +14,7 @@ import java.util.function.Consumer;
 @FunctionalInterface
 public interface RunExecutor {
     RunResult execute(RunSpec spec, List<Capability> grantedTools, List<String> builtinTools,
-                      String modelProfileId, List<SubAgentSpec> subAgents, SubAgentInvoker subAgentInvoker,
+                      String modelProfileId, boolean sandboxEnabled,
+                      List<SubAgentSpec> subAgents, SubAgentInvoker subAgentInvoker,
                       Consumer<RunEvent> onEvent, BiConsumer<String, String> onDelta) throws IOException;
 }

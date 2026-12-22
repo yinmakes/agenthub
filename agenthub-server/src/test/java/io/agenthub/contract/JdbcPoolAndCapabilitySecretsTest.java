@@ -53,7 +53,7 @@ class JdbcPoolAndCapabilitySecretsTest {
             Integer count = jdbc.queryForObject(
                     "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"success\" = TRUE AND \"version\" IS NOT NULL AND \"version\" <> '0'",
                     Integer.class);
-            assertEquals(7, count, "新库应由 Flyway 执行 V001~V007");
+            assertEquals(8, count, "新库应由 Flyway 执行 V001~V008");
         }
 
         // 模拟历史库：已有 catalog 表，但无 flyway_schema_history 表
@@ -76,7 +76,7 @@ class JdbcPoolAndCapabilitySecretsTest {
             Integer count = jdbc.queryForObject(
                     "SELECT COUNT(*) FROM \"flyway_schema_history\" WHERE \"success\" = TRUE AND \"version\" IS NOT NULL AND \"version\" <> '0'",
                     Integer.class);
-            assertEquals(7, count, "历史库应基线化为 0 并幂等完成 V001~V007");
+            assertEquals(8, count, "历史库应基线化为 0 并幂等完成 V001~V008");
             assertEquals(1, jdbc.queryForObject(
                     "SELECT COUNT(*) FROM catalog WHERE id = 'keep_me'", Integer.class));
         }

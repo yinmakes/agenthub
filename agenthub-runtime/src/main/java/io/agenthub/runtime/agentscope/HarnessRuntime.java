@@ -2,10 +2,12 @@ package io.agenthub.runtime.agentscope;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agenthub.runtime.api.ConversationTurn;
+import io.agenthub.runtime.api.DockerSandboxConfig;
 import io.agenthub.runtime.api.RunEvent;
 import io.agenthub.runtime.api.RunResult;
 import io.agenthub.runtime.api.RunSpec;
 import io.agenthub.runtime.policy.RunPolicy;
+import io.agenthub.runtime.skill.SkillPack;
 import io.agenthub.runtime.skill.SkillWorkspace;
 import io.agenthub.runtime.tool.ToolBinding;
 import io.agenthub.runtime.tool.mcp.McpToolAdapter;
@@ -36,6 +38,9 @@ import io.agentscope.core.permission.PermissionRule;
 import io.agentscope.core.state.InMemoryAgentStateStore;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
+import io.agentscope.harness.agent.IsolationScope;
+import io.agentscope.harness.agent.sandbox.impl.docker.DockerFilesystemSpec;
+import io.agentscope.harness.agent.tool.ShellExecuteTool;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,18 +84,25 @@ public final class HarnessRuntime {
         long runStartNanos = System.nanoTime();
         var repository = SkillWorkspace.prepare(spec.workspace(), spec.skill());
         var skillId = repository.getAllSkills().getFirst().getSkillId();
+        boolean sandboxEnabled = spec.sandbox() != null && spec.sandbox().enabled();
         Model model = models.forRun(skillId, spec.model());
         var recorder = new TraceRecorder(onEvent);
-        var agent = HarnessAgent.builder().name("agenthub")
-                .model(model).sysPrompt(spec.instructions()).workspace(spec.workspace()).skillRepository(repository)
+        var builder = HarnessAgent.builder().name("agenthub")
+                .model(model).sysPrompt(effectiveInstructions(spec.instructions(), spec.skill(), spec.sandbox()))
+                .workspace(spec.workspace()).skillRepository(repository)
                 .toolkit(toolkit).maxIters(RunPolicy.MAX_ITERATIONS).maxRetries(1).stateStore(new InMemoryAgentStateStore())
-                .permissionContext(permissions(toolkit))
+                .permissionContext(permissions(toolkit, sandboxEnabled))
                 .middleware(recorder)
-                .disableShellTool().disableFilesystemTools().disableWebTools().disableToolsConfig()
+                .disableFilesystemTools().disableWebTools().disableToolsConfig()
                 .disableSubagents().disableDynamicSubagents().disableAtPathExpansion()
                 .disableDefaultWorkspaceSkills().disableMemoryTools().disableMemoryHooks()
-                .disableTranscript()
-                .build();
+                .disableTranscript();
+        if (sandboxEnabled) {
+            builder.filesystem(buildDockerFilesystemSpec(spec.sandbox()));
+        } else {
+            builder.disableShellTool();
+        }
+        var agent = builder.build();
         var context = RuntimeContext.builder().sessionId(spec.sessionId()).build();
         try {
             var completed = ConcurrentHashMap.<String>newKeySet();
@@ -176,16 +188,59 @@ public final class HarnessRuntime {
         };
     }
 
+    static DockerFilesystemSpec buildDockerFilesystemSpec(DockerSandboxConfig config) {
+        var spec = new DockerFilesystemSpec()
+                .image(config.image())
+                .workspaceRoot(config.workspaceRoot())
+                .network(config.network())
+                .memorySizeBytes(config.memoryMb() * 1024L * 1024L)
+                .cpuCount(config.cpuCount());
+        if (!config.additionalRunArgs().isEmpty()) {
+            spec.additionalRunArgs(config.additionalRunArgs());
+        }
+        spec.isolationScope(IsolationScope.SESSION)
+                .workspaceProjectionEnabled(true)
+                .workspaceProjectionRoots(List.of(
+                        "AGENTS.md", "skills", "subagents", "knowledge", ".skills-cache", "published-skills"));
+        return spec;
+    }
+
+    static String effectiveInstructions(String instructions, SkillPack skill, DockerSandboxConfig sandbox) {
+        if (sandbox == null || !sandbox.enabled()) {
+            return instructions;
+        }
+        String root = sandbox.workspaceRoot().endsWith("/")
+                ? sandbox.workspaceRoot().substring(0, sandbox.workspaceRoot().length() - 1)
+                : sandbox.workspaceRoot();
+        String skillDir = root + "/published-skills/" + skill.name();
+        String note = """
+
+                ## Docker 沙箱执行环境
+                当前运行已启用隔离的 Docker 容器沙箱（网络策略：%s，工作目录：`%s`）。
+                当前技能包已投影到容器路径：`%s`。
+                如需执行技能包内的 Python 或 Shell 脚本，请调用 `execute` 工具直接运行绝对路径命令（例如：`python3 %s/scripts/xxx.py`），**不要传入 `working_directory` 参数**。
+                """.formatted(sandbox.network(), root, skillDir, skillDir);
+        return (instructions == null ? "" : instructions) + note;
+    }
+
     /**
      * MCP 工具在 SDK 里按"需要审批"处理，无人值守的运行会停在审批上、工具不执行。
-     * 这里登记的 MCP 工具都来自用户显式授权的能力，按工具名放行；其他工具的判定不变。
+     * 这里登记的 MCP 工具都来自用户显式授权的能力，按工具名放行；启用 Docker 沙箱时额外放行沙箱内 `execute` 工具。
      */
     static PermissionContextState permissions(Toolkit toolkit) {
+        return permissions(toolkit, false);
+    }
+
+    static PermissionContextState permissions(Toolkit toolkit, boolean sandboxEnabled) {
         var builder = PermissionContextState.builder();
         for (String name : toolkit.getToolNames()) {
             if (name.startsWith(McpToolAdapter.MCP_PREFIX)) {
                 builder.addAllowRule(name, new PermissionRule(name, "", PermissionBehavior.ALLOW, "agenthub"));
             }
+        }
+        if (sandboxEnabled) {
+            builder.addAllowRule(ShellExecuteTool.NAME,
+                    new PermissionRule(ShellExecuteTool.NAME, "", PermissionBehavior.ALLOW, "agenthub"));
         }
         return builder.build();
     }

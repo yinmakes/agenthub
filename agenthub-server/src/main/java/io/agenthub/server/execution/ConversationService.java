@@ -89,8 +89,21 @@ public class ConversationService {
     }
 
     public Run sendMessage(String id, String message, Actor actor) {
+        return prepareAndSend(id, null, message, actor, null);
+    }
+
+    Run sendMessageForAgent(String id, String expectedAgentId, String message, Actor actor,
+                            RunStreamHub.RunListener preListener) {
+        return prepareAndSend(id, expectedAgentId, message, actor, preListener);
+    }
+
+    private Run prepareAndSend(String id, String expectedAgentId, String message, Actor actor,
+                               RunStreamHub.RunListener preListener) {
         String ownerFilter = actor.authEnabled() ? actor.userId() : null;
         ConversationSummary conversation = requireOwned(id, ownerFilter);
+        if (expectedAgentId != null && !expectedAgentId.equals(conversation.agentId())) {
+            throw new IllegalArgumentException("该对话绑定的智能体与请求路径不匹配");
+        }
         agents.requireUsable(conversation.agentId(), actor);
         if (message == null || message.isBlank() || message.length() > 4000) {
             throw new IllegalArgumentException("消息须为 1 至 4000 字符");
@@ -108,7 +121,7 @@ public class ConversationService {
         } else {
             conversations.touch(id, nowIso, nowEpoch);
         }
-        return execution.enqueue(conversation.agentId(), trimmed, null, null, ownerFilter, id, history);
+        return execution.enqueueWithListener(conversation.agentId(), trimmed, null, null, ownerFilter, id, history, preListener);
     }
 
     private ConversationSummary requireOwned(String id, String viewerOwnerId) {

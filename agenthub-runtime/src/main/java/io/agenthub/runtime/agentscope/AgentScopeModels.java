@@ -56,9 +56,10 @@ public final class AgentScopeModels implements SkillDraftGenerator {
         }
         var responses = model.stream(List.of(
                 Msg.builder().role(MsgRole.SYSTEM).textContent("""
-                        生成一个可审核的 Agent Skill 草稿。只输出 SKILL.md 全文，
-                        使用 YAML 头部 name 和 description，然后给出具体步骤和验收方法。
-                        name 必须是指定值，只能引用给定能力，无权执行任何操作。不要用围栏包装全文。
+                        生成一个可审核的 Agent Skill 草稿。只输出 SKILL.md 全文（不要用 Markdown 代码围栏包装全文），
+                        使用 YAML 头部 name 和 description，然后给出清晰执行步骤和验收方法。
+                        name 必须是指定值；业务外部调用仅引用给定能力。如目标涉及 Python/Shell 脚本计算或数据处理，
+                        可说明在技能包 scripts/ 目录放置脚本，并在启用 Docker 容器沙箱的智能体中通过 execute 工具运行。
                         """).build(),
                 Msg.builder().role(MsgRole.USER).textContent("name: " + name + "\n可引用能力: " + capabilities + "\n目标:\n" + request).build()),
                 List.of(), GenerateOptions.builder().build()).collectList().block(Duration.ofSeconds(45));

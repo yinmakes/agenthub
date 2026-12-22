@@ -22,6 +22,7 @@ class AgentController {
                 request.capabilityIds(), request.builtinTools(), request.modelProfileId(),
                 request.description(), request.subAgentIds(),
                 request.visibility(), request.allowedUserIds(), request.allowedRoles(),
+                request.sandboxEnabled(),
                 AccessControl.actor(httpRequest));
     }
 
@@ -33,6 +34,7 @@ class AgentController {
                 request.capabilityIds(), request.builtinTools(), request.modelProfileId(),
                 request.description(), request.subAgentIds(),
                 request.visibility(), request.allowedUserIds(), request.allowedRoles(),
+                request.sandboxEnabled(),
                 AccessControl.actor(httpRequest));
     }
 
@@ -45,5 +47,6 @@ class AgentController {
     record AgentRequest(String name, String instructions, String releaseId,
                         List<String> capabilityIds, List<String> builtinTools, String modelProfileId,
                         String description, List<String> subAgentIds,
-                        String visibility, List<String> allowedUserIds, List<String> allowedRoles) {}
+                        String visibility, List<String> allowedUserIds, List<String> allowedRoles,
+                        Boolean sandboxEnabled) {}
 }

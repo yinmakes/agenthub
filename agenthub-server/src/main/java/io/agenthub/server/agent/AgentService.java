@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -26,22 +27,26 @@ public class AgentService {
     private final BuiltinToolCatalog builtinTools;
     private final ModelProfileLookup modelProfiles;
     private final AuthService auth;
+    private final boolean dockerSandboxEnabled;
 
     AgentService(Catalog catalog, SkillService skills, CapabilityService capabilities,
                  BuiltinToolCatalog builtinTools, ModelProfileLookup modelProfiles,
-                 AuthService auth) {
+                 AuthService auth,
+                 @Value("${agenthub.sandbox.docker.enabled:false}") boolean dockerSandboxEnabled) {
         this.catalog = catalog;
         this.skills = skills;
         this.capabilities = capabilities;
         this.builtinTools = builtinTools;
         this.modelProfiles = modelProfiles;
         this.auth = auth;
+        this.dockerSandboxEnabled = dockerSandboxEnabled;
     }
 
     Agent create(String name, String instructions, String releaseId, List<String> ids,
                  List<String> builtinToolIds, String modelProfileId,
                  String description, List<String> subAgentIds,
                  String visibility, List<String> allowedUserIds, List<String> allowedRoles,
+                 Boolean sandboxEnabled,
                  Actor actor) {
         String ownerId = actor.authEnabled() ? actor.userId() : "";
         String vis = AccessControl.normalizeAgentVisibility(visibility, actor.authEnabled());
@@ -52,7 +57,7 @@ public class AgentService {
         var agent = new Agent(UUID.randomUUID().toString(), name, instructions, releaseId,
                 grants(ids), builtinTools.validateIds(builtinToolIds), normalizeModelId(modelProfileId),
                 normalizeDescription(description), normalizeSubAgents(subAgentIds),
-                ownerId, vis, users, roles);
+                ownerId, vis, users, roles, Boolean.TRUE.equals(sandboxEnabled));
         check(agent, actor);
         catalog.insert(AGENTS, agent.id(), agent);
         return agent;
@@ -63,6 +68,7 @@ public class AgentService {
                  List<String> ids, List<String> builtinToolIds, String modelProfileId,
                  String description, List<String> subAgentIds,
                  String visibility, List<String> allowedUserIds, List<String> allowedRoles,
+                 Boolean sandboxEnabled,
                  Actor actor) {
         Agent existing = catalog.require(AGENTS, id);
         AccessControl.requireManageable(actor, existing.ownerId(), "无权修改其他用户的智能体");
@@ -75,10 +81,11 @@ public class AgentService {
         List<String> nextRoles = AccessControl.RESTRICTED.equals(nextVis)
                 ? (allowedRoles != null ? AccessControl.normalizeAllowedRoles(allowedRoles) : existing.allowedRoles())
                 : List.of();
+        boolean nextSandbox = sandboxEnabled != null ? sandboxEnabled : existing.sandboxEnabled();
         var agent = new Agent(id, name, instructions, releaseId,
                 grants(ids), builtinTools.validateIds(builtinToolIds), normalizeModelId(modelProfileId),
                 normalizeDescription(description), normalizeSubAgents(subAgentIds),
-                existing.ownerId(), nextVis, nextUsers, nextRoles);
+                existing.ownerId(), nextVis, nextUsers, nextRoles, nextSandbox);
         checkNarrowingForParents(existing, agent, actor);
         check(agent, actor);
         catalog.update(AGENTS, id, agent);
@@ -185,6 +192,9 @@ public class AgentService {
                 }
             }
         }
+        if (agent.sandboxEnabled() && !dockerSandboxEnabled) {
+            throw new IllegalArgumentException("服务端未启用 Docker 容器沙箱（agenthub.sandbox.docker.enabled=true），暂无法开启");
+        }
         checkSubAgents(agent, actor);
     }
 
@@ -276,7 +286,8 @@ public class AgentService {
                         List<String> capabilityIds, List<String> builtinTools, String modelProfileId,
                         String description, List<String> subAgentIds,
                         String ownerId, String visibility,
-                        List<String> allowedUserIds, List<String> allowedRoles) {
+                        List<String> allowedUserIds, List<String> allowedRoles,
+                        boolean sandboxEnabled) {
         public Agent {
             capabilityIds = capabilityIds == null ? List.of() : List.copyOf(capabilityIds);
             builtinTools = builtinTools == null ? List.of() : List.copyOf(builtinTools);
@@ -291,26 +302,35 @@ public class AgentService {
 
         public Agent(String id, String name, String instructions, String releaseId, List<String> capabilityIds) {
             this(id, name, instructions, releaseId, capabilityIds, List.of(), "", "", List.of(),
-                    "", AccessControl.SHARED, List.of(), List.of());
+                    "", AccessControl.SHARED, List.of(), List.of(), false);
         }
 
         public Agent(String id, String name, String instructions, String releaseId,
                      List<String> capabilityIds, List<String> builtinTools) {
             this(id, name, instructions, releaseId, capabilityIds, builtinTools, "", "", List.of(),
-                    "", AccessControl.SHARED, List.of(), List.of());
+                    "", AccessControl.SHARED, List.of(), List.of(), false);
         }
 
         public Agent(String id, String name, String instructions, String releaseId,
                      List<String> capabilityIds, List<String> builtinTools, String modelProfileId) {
             this(id, name, instructions, releaseId, capabilityIds, builtinTools, modelProfileId, "", List.of(),
-                    "", AccessControl.SHARED, List.of(), List.of());
+                    "", AccessControl.SHARED, List.of(), List.of(), false);
         }
 
         public Agent(String id, String name, String instructions, String releaseId,
                      List<String> capabilityIds, List<String> builtinTools, String modelProfileId,
                      String description, List<String> subAgentIds) {
             this(id, name, instructions, releaseId, capabilityIds, builtinTools, modelProfileId,
-                    description, subAgentIds, "", AccessControl.SHARED, List.of(), List.of());
+                    description, subAgentIds, "", AccessControl.SHARED, List.of(), List.of(), false);
+        }
+
+        public Agent(String id, String name, String instructions, String releaseId,
+                     List<String> capabilityIds, List<String> builtinTools, String modelProfileId,
+                     String description, List<String> subAgentIds,
+                     String ownerId, String visibility,
+                     List<String> allowedUserIds, List<String> allowedRoles) {
+            this(id, name, instructions, releaseId, capabilityIds, builtinTools, modelProfileId,
+                    description, subAgentIds, ownerId, visibility, allowedUserIds, allowedRoles, false);
         }
 
         public String routingDescription() {

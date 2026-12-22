@@ -19,26 +19,45 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Order(2)
 public class AuthFilter extends OncePerRequestFilter {
     public static final String USER_ATTR = "agenthub.currentUser";
+    public static final String API_KEY_ATTR = "agenthub.currentApiKey";
 
     private final AuthService auth;
     private final AuditService audit;
+    private final ApiKeyService apiKeys;
     private final boolean demoEnabled;
 
-    AuthFilter(AuthService auth, AuditService audit,
+    AuthFilter(AuthService auth, AuditService audit, ApiKeyService apiKeys,
                @Value("${agenthub.demo.enabled:true}") boolean demoEnabled) {
         this.auth = auth;
         this.audit = audit;
+        this.apiKeys = apiKeys;
         this.demoEnabled = demoEnabled;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
+        String path = request.getRequestURI();
+        // 开放 API（/api/v1/**）无论控制台是否开启登录，均强制要求有效 API Key。
+        if (path.startsWith("/api/v1/")) {
+            String rawKey = extractApiKey(request);
+            var principalOpt = apiKeys.authenticate(rawKey, auth.enabled());
+            if (principalOpt.isEmpty()) {
+                writeOpenApiUnauthorized(response);
+                return;
+            }
+            ApiKeyService.ApiKeyPrincipal principal = principalOpt.get();
+            request.setAttribute(API_KEY_ATTR, principal.key());
+            if (principal.owner() != null) {
+                request.setAttribute(USER_ATTR, principal.owner());
+            }
+            chain.doFilter(request, response);
+            return;
+        }
         if (!auth.enabled()) {
             chain.doFilter(request, response);
             return;
         }
-        String path = request.getRequestURI();
         if (!path.startsWith("/api/") || isPublic(request.getMethod(), path)) {
             chain.doFilter(request, response);
             return;
@@ -82,7 +101,10 @@ public class AuthFilter extends OncePerRequestFilter {
         if ("BUILDER".equals(role)) {
             return true;
         }
-        // VIEWER：只读浏览 + 发起任务运行 + 管理自己的多轮对话
+        // VIEWER：只读浏览 + 发起任务运行 + 管理自己的多轮对话与 API Key
+        if (path.equals("/api/api-keys") || path.startsWith("/api/api-keys/")) {
+            return "GET".equals(method) || "POST".equals(method) || "PUT".equals(method) || "DELETE".equals(method);
+        }
         if ("GET".equals(method)) {
             return !path.startsWith("/api/capabilities/mcp-tools");
         }
@@ -125,6 +147,23 @@ public class AuthFilter extends OncePerRequestFilter {
             if (name.equals(cookie.getName())) return cookie.getValue();
         }
         return null;
+    }
+
+    private static String extractApiKey(HttpServletRequest request) {
+        String authHeader = request.getHeader("Authorization");
+        if (authHeader != null && authHeader.length() > 7
+                && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            return authHeader.substring(7).strip();
+        }
+        String headerKey = request.getHeader("X-API-Key");
+        return headerKey == null ? null : headerKey.strip();
+    }
+
+    private static void writeOpenApiUnauthorized(HttpServletResponse response) throws IOException {
+        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write(
+                "{\"message\":\"无效或已过期的 API Key\",\"error\":{\"message\":\"无效或已过期的 API Key\",\"type\":\"authentication_error\"}}");
     }
 
     private static void writeJsonError(HttpServletResponse response, int status, String message) throws IOException {

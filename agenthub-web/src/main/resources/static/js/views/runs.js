@@ -26,7 +26,7 @@ export function openRunDrawer(ctx, prefill = {}) {
     submitText: '运行',
     busyText: '正在提交…',
     content: h('div', {},
-      field('智能体', select('agentId', data.agents.map(agent => [agent.id, agent.name]), prefill.agentId ?? data.agents[0].id)),
+      field('智能体', select('agentId', data.agents.map(agent => [agent.id, agent.sandboxEnabled ? `${agent.name}（Docker 沙箱）` : agent.name]), prefill.agentId ?? data.agents[0].id)),
       ctx.can('build') ? field('技能草稿', select('draftName',
         [['', '使用智能体已绑定的发布版本'], ...data.drafts.map(draft => [draft.name, `${draft.name}（试跑）`])],
         prefill.draftName ?? '', { required: false }),
