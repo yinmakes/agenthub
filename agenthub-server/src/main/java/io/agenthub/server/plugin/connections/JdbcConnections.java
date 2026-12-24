@@ -16,6 +16,7 @@ import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.JdbcDetail;
+import io.agenthub.server.security.OutboundGuard;
 import jakarta.annotation.PreDestroy;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -72,6 +73,7 @@ public class JdbcConnections {
     private final boolean adhoc;
     private final RuntimeCredentials credentials;
     private final SecretVault secretVault;
+    private final OutboundGuard outboundGuard;
     private final int poolMaxSize;
     private final int poolMaxCount;
     private final AtomicInteger poolSeq = new AtomicInteger();
@@ -80,6 +82,7 @@ public class JdbcConnections {
 
     JdbcConnections(RuntimeCredentials credentials,
                     SecretVault secretVault,
+                    OutboundGuard outboundGuard,
                     @Value("${agenthub.query.url}") String url,
                     @Value("${agenthub.query.sql}") String legacySql,
                     @Value("${agenthub.query.adhoc:false}") boolean adhoc,
@@ -145,6 +148,7 @@ public class JdbcConnections {
         this.adhoc = adhoc;
         this.credentials = credentials;
         this.secretVault = secretVault;
+        this.outboundGuard = outboundGuard;
     }
 
     public boolean externalConfigured() {
@@ -246,9 +250,7 @@ public class JdbcConnections {
         JdbcDetail detail = capability.jdbc();
         if (detail != null && detail.url() != null && !detail.url().isBlank()) {
             String url = detail.url().strip();
-            if (!url.startsWith("jdbc:") || url.matches("(?i).*password=.*")) {
-                throw new IllegalArgumentException("JDBC 地址须以 jdbc: 开头，且不能内嵌密码；密码请使用加密保存或凭据引用名");
-            }
+            outboundGuard.checkJdbcUrl(url);
             if (detail.username() == null || detail.username().isBlank()) {
                 throw new IllegalArgumentException("请填写数据库用户名，建议使用只读账号");
             }

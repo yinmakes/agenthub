@@ -21,6 +21,8 @@ class RunStreamHub {
     private final ConcurrentHashMap<String, Set<RunListener>> listeners = new ConcurrentHashMap<>();
 
     interface RunListener {
+        default void onQueued(String runId) {}
+
         default void onDelta(String replyId, String text) {}
 
         default void onDone(ExecutionService.Run finalRun) {}

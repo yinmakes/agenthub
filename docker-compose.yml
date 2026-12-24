@@ -1,0 +1,46 @@
+services:
+  agenthub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: agenthub:local
+    ports:
+      - "127.0.0.1:18180:18180"
+    environment:
+      AGENTHUB_PORT: "18180"
+      # 生产环境建议开启鉴权、关闭演示数据并拦截私网出站请求：
+      # AGENTHUB_AUTH_ENABLED: "true"
+      # AGENTHUB_ADMIN_USER: "admin"
+      # AGENTHUB_ADMIN_PASSWORD: "ChangeMeStrongPass!"
+      # AGENTHUB_DEMO_ENABLED: "false"
+      # AGENTHUB_BLOCK_PRIVATE_NETWORK: "true"
+      # AGENTHUB_ALLOW_H2_EXTERNAL: "false"
+      # AGENTHUB_SECRET_KEY: "replace-with-random-secret"
+      # 连接外部 OpenAI 兼容模型（留空使用内置离线演示模式）：
+      # AGENTHUB_MODEL_BASE_URL: "https://api.openai.com"
+      # AGENTHUB_MODEL: "gpt-4o-mini"
+      # AGENTHUB_MODEL_API_KEY: ""
+      # 切换 PostgreSQL（取消下方 postgres 服务注释后启用）：
+      # AGENTHUB_DB_URL: "jdbc:postgresql://postgres:5432/agenthub"
+      # AGENTHUB_DB_USER: "agenthub"
+      # AGENTHUB_DB_PASSWORD: "change-me"
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped
+
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_DB: agenthub
+  #     POSTGRES_USER: agenthub
+  #     POSTGRES_PASSWORD: change-me
+  #   volumes:
+  #     - agenthub_pg:/var/lib/postgresql/data
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U agenthub -d agenthub"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+
+# volumes:
+#   agenthub_pg:

@@ -8,6 +8,7 @@ import io.agenthub.server.credential.SecretVault;
 import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.HttpDetail;
+import io.agenthub.server.security.OutboundGuard;
 import java.io.IOException;
 import java.net.URI;
 import java.util.List;
@@ -31,14 +32,17 @@ public class HttpConnections {
     private final Environment environment;
     private final RuntimeCredentials credentials;
     private final SecretVault secretVault;
+    private final OutboundGuard outboundGuard;
 
-    HttpConnections(RuntimeCredentials credentials, SecretVault secretVault, Environment environment,
+    HttpConnections(RuntimeCredentials credentials, SecretVault secretVault, OutboundGuard outboundGuard,
+                    Environment environment,
                     @Value("${agenthub.http-origin}") String origin) {
         this.origin = Connections.optionalUri(origin);
         this.token = credentials.httpToken();
         this.environment = environment;
         this.credentials = credentials;
         this.secretVault = secretVault;
+        this.outboundGuard = outboundGuard;
     }
 
     public boolean configured() {
@@ -96,6 +100,7 @@ public class HttpConnections {
         HttpDetail detail = capability.http();
         URI base = Connections.optionalUri(detail.baseUrl());
         if (base == null) throw new IllegalArgumentException("请填写 HTTP 服务地址，例如 https://report.example.com");
+        outboundGuard.checkHttpUri(base, "HTTP");
         return new HttpRequestSpec(detail.method(), base, capability.operation(), detail.headers(),
                 detail.bodyTemplate(), detail.pick());
     }

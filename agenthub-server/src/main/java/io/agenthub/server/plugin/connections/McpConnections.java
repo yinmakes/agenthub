@@ -7,6 +7,7 @@ import io.agenthub.server.credential.SecretVault;
 import io.agenthub.server.plugin.CapabilityConnections;
 import io.agenthub.server.plugin.CapabilityService.Capability;
 import io.agenthub.server.plugin.CapabilityService.McpDetail;
+import io.agenthub.server.security.OutboundGuard;
 import java.net.URI;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
@@ -24,13 +25,15 @@ public class McpConnections {
     private final String token;
     private final RuntimeCredentials credentials;
     private final SecretVault secretVault;
+    private final OutboundGuard outboundGuard;
 
-    McpConnections(RuntimeCredentials credentials, SecretVault secretVault,
+    McpConnections(RuntimeCredentials credentials, SecretVault secretVault, OutboundGuard outboundGuard,
                    @Value("${agenthub.mcp-endpoint}") String endpoint) {
         this.endpoint = Connections.optionalUri(endpoint);
         this.token = credentials.mcpToken();
         this.credentials = credentials;
         this.secretVault = secretVault;
+        this.outboundGuard = outboundGuard;
     }
 
     public boolean configured() {
@@ -40,7 +43,11 @@ public class McpConnections {
     /** 页面"发现工具"用：按表单里填写的地址和令牌列出工具；两者为空时用部署默认服务。 */
     public List<String> discover(String endpoint, String credentialRef, String explicitSecret) {
         URI target = Connections.optionalUri(endpoint);
-        if (target == null) target = Connections.requireEndpoint(this.endpoint, "MCP");
+        if (target != null) {
+            outboundGuard.checkHttpUri(target, "MCP");
+        } else {
+            target = Connections.requireEndpoint(this.endpoint, "MCP");
+        }
         String resolved;
         if (explicitSecret != null && !explicitSecret.isBlank()) {
             resolved = explicitSecret.strip();
@@ -76,7 +83,11 @@ public class McpConnections {
     private URI endpoint(Capability capability) {
         McpDetail detail = capability.mcp();
         URI target = detail == null ? null : Connections.optionalUri(detail.endpoint());
-        return target != null ? target : Connections.requireEndpoint(endpoint, "MCP");
+        if (target != null) {
+            outboundGuard.checkHttpUri(target, "MCP");
+            return target;
+        }
+        return Connections.requireEndpoint(endpoint, "MCP");
     }
 
     private String token(Capability capability, String explicitSecret) {

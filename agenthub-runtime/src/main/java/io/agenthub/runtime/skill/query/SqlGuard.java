@@ -15,7 +15,8 @@ public final class SqlGuard {
     private static final Pattern NAMED_PARAM = Pattern.compile("(?<![:\\w]):([a-z][a-z0-9_]*)");
     private static final Pattern READ_ONLY = Pattern.compile("(?is)\\A\\s*(select|with)\\b.*\\z");
     private static final Pattern WRITE_KEYWORD = Pattern.compile(
-            "(?i)\\b(insert|update|delete|drop|alter|truncate|create|merge|replace|grant|revoke|copy|call|execute)\\b");
+            "(?i)\\b(insert|update|delete|drop|alter|truncate|create|merge|grant|revoke|copy|call|execute)\\b"
+                    + "|(?i)\\breplace\\b(?!\\s*\\()");
 
     private SqlGuard() {}
 

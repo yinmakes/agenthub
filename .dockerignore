@@ -1,0 +1,12 @@
+.git
+.github
+.idea
+.workbuddy
+work
+data
+logs
+target
+**/target
+*.iml
+.env
+deploy/application-local.yml

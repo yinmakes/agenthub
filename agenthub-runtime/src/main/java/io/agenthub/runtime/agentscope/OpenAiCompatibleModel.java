@@ -42,8 +42,8 @@ import reactor.core.publisher.FluxSink;
 public final class OpenAiCompatibleModel implements Model {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
-    private final ObjectMapper json = new ObjectMapper();
-    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final URI endpoint;
     private final String apiKey;
     private final String modelName;
@@ -97,7 +97,7 @@ public final class OpenAiCompatibleModel implements Model {
                     String raw = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
                     double elapsedSeconds = elapsedSeconds(startNanos);
                     if (!sink.isCancelled()) {
-                        sink.next(parse(json.readTree(raw), elapsedSeconds));
+                        sink.next(parse(JSON.readTree(raw), elapsedSeconds));
                         sink.complete();
                     }
                 }
@@ -133,9 +133,9 @@ public final class OpenAiCompatibleModel implements Model {
                 .header("Content-Type", "application/json")
                 .header("Accept", "text/event-stream, application/json")
                 .header("Authorization", "Bearer " + apiKey)
-                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body), StandardCharsets.UTF_8))
+                .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body), StandardCharsets.UTF_8))
                 .build();
-        return http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofInputStream());
     }
 
     private void readSse(InputStream stream, long startNanos, FluxSink<ChatResponse> sink) throws IOException {
@@ -156,7 +156,7 @@ public final class OpenAiCompatibleModel implements Model {
             if (data.isEmpty()) continue;
             if ("[DONE]".equals(data)) break;
 
-            JsonNode root = json.readTree(data);
+            JsonNode root = JSON.readTree(data);
             if (root.hasNonNull("id")) {
                 responseId = root.path("id").asText(responseId);
             }
@@ -301,7 +301,7 @@ public final class OpenAiCompatibleModel implements Model {
 
     private Map<String, Object> readArguments(String arguments) {
         try {
-            return json.readValue(arguments == null || arguments.isBlank() ? "{}" : arguments, MAP_TYPE);
+            return JSON.readValue(arguments == null || arguments.isBlank() ? "{}" : arguments, MAP_TYPE);
         } catch (IOException e) {
             throw new IllegalStateException("模型工具参数无法解析", e);
         }
@@ -373,7 +373,7 @@ public final class OpenAiCompatibleModel implements Model {
 
     private String write(Object value) {
         try {
-            return json.writeValueAsString(value == null ? Map.of() : value);
+            return JSON.writeValueAsString(value == null ? Map.of() : value);
         } catch (IOException e) {
             throw new IllegalStateException("模型请求无法组装", e);
         }

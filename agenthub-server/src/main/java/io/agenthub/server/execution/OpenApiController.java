@@ -105,14 +105,9 @@ class OpenApiController {
         List<ConversationTurn> history = convId != null ? List.of() : toHistory(body.history());
 
         if (Boolean.TRUE.equals(body.stream())) {
-            SseEmitter emitter;
-            if (convId != null) {
-                ExecutionService.Run run = conversations.sendMessageForAgent(convId, agent.id(), prompt, actor, null);
-                String ownerFilter = actor.isAdmin() ? null : actor.userId();
-                emitter = execution.stream(run.id(), ownerFilter);
-            } else {
-                emitter = execution.enqueueAndStream(agent.id(), prompt, history, actor);
-            }
+            SseEmitter emitter = convId != null
+                    ? conversations.sendMessageAndStreamForAgent(convId, agent.id(), prompt, actor)
+                    : execution.enqueueAndStream(agent.id(), prompt, history, actor);
             return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(emitter);
         }
 
@@ -147,6 +142,11 @@ class OpenApiController {
             var completionId = new AtomicReference<>("chatcmpl-");
 
             var listener = new RunStreamHub.RunListener() {
+                @Override
+                public void onQueued(String runId) {
+                    completionId.set("chatcmpl-" + runId);
+                }
+
                 @Override
                 public void onDelta(String replyId, String text) {
                     if (closed.get() || text == null || text.isEmpty()) return;
@@ -199,9 +199,8 @@ class OpenApiController {
                 }
             };
 
-            ExecutionService.Run queued = execution.enqueueForOpenApi(
+            execution.enqueueForOpenApi(
                     agent.id(), parsed.task(), parsed.history(), actor, listener);
-            completionId.set("chatcmpl-" + queued.id());
             emitter.onTimeout(() -> closed.set(true));
             emitter.onError(ex -> closed.set(true));
             return ResponseEntity.ok().contentType(MediaType.TEXT_EVENT_STREAM).body(emitter);

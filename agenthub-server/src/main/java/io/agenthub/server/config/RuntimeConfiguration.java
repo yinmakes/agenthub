@@ -103,12 +103,18 @@ class RuntimeConfiguration {
     }
 
     @Bean
-    ThreadPoolTaskExecutor agentExecutor() {
+    ThreadPoolTaskExecutor agentExecutor(
+            @Value("${agenthub.execution.core-pool-size:2}") int corePoolSize,
+            @Value("${agenthub.execution.max-pool-size:2}") int maxPoolSize,
+            @Value("${agenthub.execution.queue-capacity:8}") int queueCapacity) {
+        int core = Math.max(1, corePoolSize);
+        int max = Math.max(core, maxPoolSize);
+        int queue = Math.max(1, queueCapacity);
         var executor = new ThreadPoolTaskExecutor();
         executor.setThreadNamePrefix("agenthub-run-");
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(2);
-        executor.setQueueCapacity(8);
+        executor.setCorePoolSize(core);
+        executor.setMaxPoolSize(max);
+        executor.setQueueCapacity(queue);
         return executor;
     }
 }

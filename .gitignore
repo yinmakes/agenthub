@@ -6,3 +6,4 @@ target/
 .env
 deploy/application-local.yml
 .workbuddy/
+/work/

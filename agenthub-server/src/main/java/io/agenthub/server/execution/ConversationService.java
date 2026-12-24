@@ -13,6 +13,7 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * 多轮对话会话服务：复用 {@link ExecutionService} 驱动每一轮问答，
@@ -97,8 +98,20 @@ public class ConversationService {
         return prepareAndSend(id, expectedAgentId, message, actor, preListener);
     }
 
+    SseEmitter sendMessageAndStreamForAgent(String id, String expectedAgentId, String message, Actor actor) {
+        PreparedTurn prepared = prepareTurn(id, expectedAgentId, message, actor);
+        return execution.enqueueAndStreamForConversation(
+                prepared.agentId(), prepared.task(), prepared.ownerId(), id, prepared.history());
+    }
+
     private Run prepareAndSend(String id, String expectedAgentId, String message, Actor actor,
                                RunStreamHub.RunListener preListener) {
+        PreparedTurn prepared = prepareTurn(id, expectedAgentId, message, actor);
+        return execution.enqueueWithListener(
+                prepared.agentId(), prepared.task(), null, null, prepared.ownerId(), id, prepared.history(), preListener);
+    }
+
+    private PreparedTurn prepareTurn(String id, String expectedAgentId, String message, Actor actor) {
         String ownerFilter = actor.authEnabled() ? actor.userId() : null;
         ConversationSummary conversation = requireOwned(id, ownerFilter);
         if (expectedAgentId != null && !expectedAgentId.equals(conversation.agentId())) {
@@ -121,8 +134,10 @@ public class ConversationService {
         } else {
             conversations.touch(id, nowIso, nowEpoch);
         }
-        return execution.enqueueWithListener(conversation.agentId(), trimmed, null, null, ownerFilter, id, history, preListener);
+        return new PreparedTurn(conversation.agentId(), trimmed, ownerFilter, history);
     }
+
+    private record PreparedTurn(String agentId, String task, String ownerId, List<ConversationTurn> history) {}
 
     private ConversationSummary requireOwned(String id, String viewerOwnerId) {
         ConversationSummary summary = conversations.require(id);

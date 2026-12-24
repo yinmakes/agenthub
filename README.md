@@ -35,23 +35,33 @@ AgentHub 是一个独立运行的 Java 智能体工作台，基于 **Java 21**�
 
 ---
 
-## 本机启动
+## 快速启动
 
-```powershell
-cd D:\ai\agenthub
-pwsh -File .\start.ps1
+前置要求：**JDK 21**、**Maven 3.9+**（或使用 Docker）。
+
+### 方式一：源码一键启动
+
+```bash
+# Linux / macOS
+./start.sh
 ```
 
-启动后访问 <http://127.0.0.1:18180>。`start.ps1` 会自动加载 `deploy/application-local.yml`（如果存在；样例见 [deploy/application-local.example.yml](deploy/application-local.example.yml)）。
+```powershell
+# Windows PowerShell
+.\start.ps1
+```
 
-Windows 本机 Maven 路径与参数：
-- JDK 21：`D:\dev\jdk21\jdk-21.0.12.1`
-- Maven：`D:\dev\apache-maven-3.9.16\bin\mvn.cmd`
-- 常用参数：`-B -ntp -s D:\dev\apache-maven-3.9.16\conf\settings.xml -Dmaven.repo.local=D:\dev\maven-repository`
+启动脚本会自动从 `PATH` / `JAVA_HOME` / `MAVEN_HOME` 查找工具（如需自定义 Maven 参数，例如私服 settings 或本地仓库路径，可设置环境变量 `AGENTHUB_MAVEN_ARGS`）。启动后访问 <http://127.0.0.1:18180>，脚本会自动加载 `deploy/application-local.yml`（如果存在；样例见 [deploy/application-local.example.yml](deploy/application-local.example.yml)）。
 
-默认使用 `data/catalog.mv.db`（H2）保存配置、多轮对话、运行记录、Trace 事件、评测报告、加密凭据及用户/审计/API Key 数据，单次运行临时目录位于 `data/workspaces/`（结束后自动清理）。启动时由 **Flyway** 自动执行 `deploy/db/migration/V001__catalog.sql` 至 `V008__api_keys.sql`（启用 `baseline-on-migrate`，兼容历史库平滑升级）。
+### 方式二：Docker Compose 启动
 
-切换 **PostgreSQL** 生产库时，先准备专用数据库与账号，再配置环境变量 `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD`。
+```bash
+docker compose up --build
+```
+
+默认使用 `data/catalog.mv.db`（H2）保存配置、多轮对话、运行记录、Trace 事件、评测报告、加密凭据及用户/审计/API Key 数据，单次运行临时目录位于 `data/workspaces/`（结束后自动清理，服务重启时也会自动清扫残留目录）。启动时由 **Flyway** 自动执行 `deploy/db/migration/V001__catalog.sql` 至 `V008__api_keys.sql`（启用 `baseline-on-migrate`，兼容历史库平滑升级）。
+
+切换 **PostgreSQL** 生产库时，先准备专用数据库与账号，再配置环境变量 `AGENTHUB_DB_URL`、`AGENTHUB_DB_USER`、`AGENTHUB_DB_PASSWORD`（或参考 [docker-compose.yml](docker-compose.yml) 中的 PostgreSQL 配置）。
 
 ---
 
@@ -82,6 +92,8 @@ Windows 本机 Maven 路径与参数：
 | 加密主密钥 | `AGENTHUB_SECRET_KEY`（可选） | 用于 AES-256-GCM 加密模型与能力凭据；未配置时自动在 `data/workspaces/.secret.key` 生成并复用 |
 | 登录鉴权与审计 | `AGENTHUB_AUTH_ENABLED`（默认 `false`）、`AGENTHUB_ADMIN_USER`、`AGENTHUB_ADMIN_PASSWORD`（≥8 位）、`AGENTHUB_SESSION_HOURS`（默认 `24`）、`AGENTHUB_LOGIN_MAX_ATTEMPTS`（默认 `5`）、`AGENTHUB_LOGIN_WINDOW_MINUTES`（默认 `15`）、`AGENTHUB_LOGIN_LOCK_MINUTES`（默认 `15`）、`AGENTHUB_ALLOWED_ORIGINS` | 开启后启用多账号登录、`HttpOnly; SameSite=Lax` 会话、自助改密（`POST /api/auth/password`，保留当前会话并下线其他设备）、登录失败限流（429）、定时过期会话清理及操作审计日志 |
 | 演示数据开关 | `AGENTHUB_DEMO_ENABLED`（默认 `true`） | 设为 `false` 时禁用启动期 `DemoCatalog` 演示数据注入并关闭 `GET /api/demo/report` 接口，适合生产环境 |
+| 出站与 JDBC 安全 | `AGENTHUB_BLOCK_PRIVATE_NETWORK`（默认 `false`）、`AGENTHUB_ALLOWED_OUTBOUND_HOSTS`（默认空）、`AGENTHUB_ALLOW_H2_EXTERNAL`（默认 `true`）、`AGENTHUB_FORWARD_HEADERS_STRATEGY`（默认 `none`） | HTTP/MCP 无条件拦截云元数据/链路本地地址，开启私网拦截后拒绝回环/内网（支持逗号分隔白名单主机或 `.suffix`）；JDBC 强制协议白名单并无条件拦截 `INIT`/`RUNSCRIPT`/`socketFactory`/`autoDeserialize` 等危险参数。反向代理后建议设为 `native` 以正确解析客户端 IP |
+| 执行线程池 | `AGENTHUB_EXECUTION_CORE_POOL_SIZE`（默认 `2`）、`AGENTHUB_EXECUTION_MAX_POOL_SIZE`（默认 `2`）、`AGENTHUB_EXECUTION_QUEUE_CAPACITY`（默认 `8`） | 控制进程内并发执行槽位与排队上限（超限返回 HTTP 429） |
 | Docker 容器沙箱 | `AGENTHUB_DOCKER_SANDBOX_ENABLED`（默认 `false`）、`AGENTHUB_DOCKER_SANDBOX_IMAGE`（默认 `python:3.12-slim`）、`AGENTHUB_DOCKER_SANDBOX_NETWORK`（默认 `none`）、`AGENTHUB_DOCKER_SANDBOX_MEMORY_MB`（默认 `512`）、`AGENTHUB_DOCKER_SANDBOX_CPUS`（默认 `1`）、`AGENTHUB_DOCKER_SANDBOX_WORKSPACE_ROOT`（默认 `/workspace`）、`AGENTHUB_DOCKER_SANDBOX_ARGS`（默认 `--pids-limit=128,--security-opt=no-new-privileges`） | 开启后允许智能体按需启用 AgentScope 原生 Docker 沙箱执行技能包内的 `scripts/*.py` 等脚本；默认断网、限内存/CPU/PID、禁提权且单次运行结束自动销毁容器 |
 
 ---
@@ -103,7 +115,7 @@ queries:
 
 ```sql
 SELECT id, report_name, report_type
-FROM dms_report_config
+FROM report_catalog
 WHERE report_name LIKE '%' || :keyword || '%'
 ORDER BY id
 LIMIT 20
@@ -133,9 +145,16 @@ LIMIT 20
 
 ## 构建与验证
 
-```powershell
-# 仓库根目录执行（Windows 加上上方 D 盘 Maven 参数）
+```bash
 mvn clean verify
 ```
 
-`mvn clean verify` 会打包前端静态资源并运行全部单测、契约测试与架构边界测试（包括流式 SSE、多轮对话、多 Agent 并发委派与模型分层、Flyway `V001`–`V007`、HikariCP 连接池、凭据加密、内置工具、问数图表、Eval 回归及 RBAC 隔离）。健康检查接口：`GET /api/health`。
+`mvn clean verify` 会打包前端静态资源并运行全部单测、契约测试与架构边界测试（包括流式 SSE、多轮对话、多 Agent 并发委派与模型分层、Flyway `V001`–`V008`、HikariCP 连接池、凭据加密、出站 SSRF/JDBC 防护、内置工具、问数图表、Eval 回归及 RBAC 隔离）。健康检查接口：`GET /api/health`。
+
+---
+
+## 开源与安全
+
+- **许可证**：[Apache License 2.0](LICENSE)
+- **安全说明与生产加固**：[SECURITY.md](SECURITY.md)
+- **贡献指南**：[CONTRIBUTING.md](CONTRIBUTING.md)

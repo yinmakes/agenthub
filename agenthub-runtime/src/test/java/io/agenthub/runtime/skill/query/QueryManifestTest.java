@@ -86,6 +86,9 @@ class QueryManifestTest {
         assertThrows(IllegalArgumentException.class,
                 () -> SqlGuard.requireReadOnly("WITH d AS (DELETE FROM production RETURNING *) SELECT * FROM d"));
         assertDoesNotThrow(() -> SqlGuard.requireReadOnly("SELECT created_at, updated_at FROM production WHERE station = :station"));
+        assertDoesNotThrow(() -> SqlGuard.requireReadOnly("SELECT REPLACE(name, '-', '_') FROM reports"));
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.requireReadOnly("REPLACE INTO reports VALUES (1)"));
+        assertThrows(IllegalArgumentException.class, () -> SqlGuard.requireReadOnly("WITH r AS (SELECT 1) REPLACE INTO x VALUES (1)"));
         var e = assertThrows(IllegalArgumentException.class, () -> QueryManifest.read(Map.of(
                 "queries/queries.yaml", """
                         queries:

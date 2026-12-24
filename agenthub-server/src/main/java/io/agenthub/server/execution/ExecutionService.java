@@ -14,10 +14,13 @@ import io.agenthub.server.plugin.ToolAssembler.SubAgentSpec;
 import io.agenthub.server.security.AccessControl.Actor;
 import io.agenthub.server.skill.SkillService;
 import io.agenthub.server.skill.SkillService.Release;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -31,6 +34,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -47,6 +52,8 @@ public class ExecutionService implements ApplicationRunner {
     private static final Logger LOG = LoggerFactory.getLogger(ExecutionService.class);
     private static final int MAX_DELEGATE_OUTPUT_CHARS = 12_000;
     private static final long MIN_REMAINING_BUDGET_NANOS = 2_000_000_000L;
+    private static final Pattern UUID_DIR = Pattern.compile(
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private final RunStore store;
     private final RunStreamHub streams;
@@ -82,6 +89,31 @@ public class ExecutionService implements ApplicationRunner {
         int interrupted = store.interruptActive("服务重启时运行中断，可重新发起", Instant.now().toString());
         if (interrupted > 0) {
             LOG.info("Marked {} interrupted runs after restart", interrupted);
+        }
+        cleanupStaleWorkspaces();
+    }
+
+    private void cleanupStaleWorkspaces() {
+        if (!Files.isDirectory(workspace)) return;
+        int cleaned = 0;
+        try (Stream<Path> entries = Files.list(workspace)) {
+            for (Path entry : entries.toList()) {
+                String name = entry.getFileName().toString();
+                if (!Files.isDirectory(entry) || !UUID_DIR.matcher(name).matches()) continue;
+                try (Stream<Path> walk = Files.walk(entry)) {
+                    for (Path path : walk.sorted(Comparator.reverseOrder()).toList()) {
+                        Files.deleteIfExists(path);
+                    }
+                    cleaned++;
+                } catch (IOException e) {
+                    LOG.warn("Failed to clean stale workspace directory {}", entry, e);
+                }
+            }
+        } catch (IOException e) {
+            LOG.warn("Failed to scan workspace directory {}", workspace, e);
+        }
+        if (cleaned > 0) {
+            LOG.info("Cleaned {} stale run workspace directories", cleaned);
         }
     }
 
@@ -199,6 +231,11 @@ public class ExecutionService implements ApplicationRunner {
         return enqueueInternal(agentId, task, null, null, ownerId, null, history, null, Boolean.TRUE).emitter();
     }
 
+    SseEmitter enqueueAndStreamForConversation(String agentId, String task, String ownerId,
+                                               String conversationId, List<ConversationTurn> history) {
+        return enqueueInternal(agentId, task, null, null, ownerId, conversationId, history, null, Boolean.TRUE).emitter();
+    }
+
     Run awaitCompletion(String runId, Duration timeout) {
         var future = new CompletableFuture<Run>();
         RunStreamHub.RunListener listener = new RunStreamHub.RunListener() {
@@ -255,6 +292,7 @@ public class ExecutionService implements ApplicationRunner {
         store.insertQueued(run, nowEpoch);
         if (preListener != null) {
             streams.addListener(run.id(), preListener);
+            preListener.onQueued(run.id());
         }
         SseEmitter emitter = Boolean.TRUE.equals(attachEmitter)
                 ? streams.registerBeforeStart(run.id(), run)
