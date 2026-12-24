@@ -1,5 +1,7 @@
 services:
   agenthub:
+    # 镜像发布到 GHCR 后，也可将下方 build + image: agenthub:local 替换为：
+    # image: ghcr.io/yinmakes/agenthub:latest
     build:
       context: .
       dockerfile: Dockerfile

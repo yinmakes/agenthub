@@ -30,7 +30,12 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $local = Join-Path $PSScriptRoot 'application-local.yml'
     $config = if (Test-Path -LiteralPath $local) { @("--spring.config.additional-location=file:$local") } else { @() }
-    & $java -jar 'agenthub-server\target\agenthub-server-0.1.0-SNAPSHOT.jar' @config
+    $jar = Get-ChildItem -LiteralPath 'agenthub-server\target' -Filter 'agenthub-server-*.jar' |
+        Where-Object { $_.Name -notlike '*.original' } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if (-not $jar) { throw '未找到可运行 JAR（agenthub-server\target\agenthub-server-*.jar）' }
+    & $java -jar $jar.FullName @config
     exit $LASTEXITCODE
 } finally {
     Pop-Location

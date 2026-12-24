@@ -10,14 +10,17 @@ COPY agenthub-runtime/src agenthub-runtime/src
 COPY agenthub-web/src agenthub-web/src
 COPY agenthub-server/src agenthub-server/src
 COPY deploy/db/migration deploy/db/migration
-RUN mvn -B -ntp -DskipTests package
+RUN mvn -B -ntp -DskipTests package \
+    && jar_path="$(find agenthub-server/target -maxdepth 1 -type f -name 'agenthub-server-*.jar' ! -name '*.original' | head -n 1)" \
+    && test -n "$jar_path" \
+    && cp "$jar_path" /src/agenthub.jar
 
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 RUN addgroup -S agenthub && adduser -S agenthub -G agenthub \
     && mkdir -p /app/data/workspaces \
     && chown -R agenthub:agenthub /app
-COPY --from=build --chown=agenthub:agenthub /src/agenthub-server/target/agenthub-server-0.1.0-SNAPSHOT.jar /app/agenthub.jar
+COPY --from=build --chown=agenthub:agenthub /src/agenthub.jar /app/agenthub.jar
 
 USER agenthub
 EXPOSE 18180

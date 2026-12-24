@@ -1,6 +1,28 @@
 # AgentHub
 
+[![CI](https://github.com/yinmakes/agenthub/actions/workflows/ci.yml/badge.svg)](https://github.com/yinmakes/agenthub/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yinmakes/agenthub?include_prereleases)](https://github.com/yinmakes/agenthub/releases)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Java](https://img.shields.io/badge/Java-21-orange.svg)](pom.xml)
+[![Spring Boot](https://img.shields.io/badge/Spring_Boot-3.5-6DB33F.svg)](pom.xml)
+
+简体中文 | [English](README_EN.md)
+
 AgentHub 是一个独立运行的 Java 智能体工作台，基于 **Java 21**、**Spring Boot 3.5**、**AgentScope Java 2.0.5** 和零构建步骤的原生 HTML/CSS/ES Modules 前端打造。项目聚焦**模型按业务实时编排、只读安全问数、多 Agent 主从协作、完整可观测 Trace 与确定性回归评测**。
+
+---
+
+## 界面预览
+
+> 以下截图均在离线演示模式下于 `1440×900` 分辨率实机截取。
+
+| 多轮对话与原生 SVG 图表（`#/chat`） | 父子 Run 树与完整 Trace（`#/runs`） |
+| --- | --- |
+| ![对话与原生 SVG 图表](docs/images/chat-multi-agent.png) | ![运行详情与 Trace](docs/images/run-trace.png) |
+
+| 智能体与多 Agent 委派配置（`#/agents`） | 确定性 Eval 回归评测（`#/evals`） |
+| --- | --- |
+| ![智能体配置详情](docs/images/agents-config.png) | ![评测回归报告](docs/images/evals-regression.png) |
 
 ---
 
@@ -57,6 +79,20 @@ AgentHub 是一个独立运行的 Java 智能体工作台，基于 **Java 21**�
 
 ```bash
 docker compose up --build
+```
+
+### 方式三：拉取预构建镜像（GHCR）或 Release JAR
+
+发布 GitHub Release 后，也可以直接运行容器镜像（支持 `linux/amd64` 与 `linux/arm64`）：
+
+```bash
+docker run --rm -p 127.0.0.1:18180:18180 -v ./data:/app/data ghcr.io/yinmakes/agenthub:latest
+```
+
+或者从 [GitHub Releases](https://github.com/yinmakes/agenthub/releases) 下载 `agenthub-server-<version>.jar`（需 JDK 21）直接启动：
+
+```bash
+java -jar agenthub-server-0.1.0.jar
 ```
 
 默认使用 `data/catalog.mv.db`（H2）保存配置、多轮对话、运行记录、Trace 事件、评测报告、加密凭据及用户/审计/API Key 数据，单次运行临时目录位于 `data/workspaces/`（结束后自动清理，服务重启时也会自动清扫残留目录）。启动时由 **Flyway** 自动执行 `deploy/db/migration/V001__catalog.sql` 至 `V008__api_keys.sql`（启用 `baseline-on-migrate`，兼容历史库平滑升级）。
@@ -156,5 +192,6 @@ mvn clean verify
 ## 开源与安全
 
 - **许可证**：[Apache License 2.0](LICENSE)
+- **变更日志**：[CHANGELOG.md](CHANGELOG.md)
 - **安全说明与生产加固**：[SECURITY.md](SECURITY.md)
 - **贡献指南**：[CONTRIBUTING.md](CONTRIBUTING.md)

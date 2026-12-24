@@ -36,7 +36,12 @@ MVN_ARGS+=(package)
 "${MVN_BIN}" "${MVN_ARGS[@]}"
 
 LOCAL_CONFIG="${SCRIPT_DIR}/application-local.yml"
-JAVA_ARGS=(-jar "agenthub-server/target/agenthub-server-0.1.0-SNAPSHOT.jar")
+JAR_PATH="$(find agenthub-server/target -maxdepth 1 -type f -name 'agenthub-server-*.jar' ! -name '*.original' | head -n 1)"
+if [[ -z "${JAR_PATH}" ]]; then
+  echo "Error: runnable JAR not found under agenthub-server/target" >&2
+  exit 1
+fi
+JAVA_ARGS=(-jar "${JAR_PATH}")
 if [[ -f "${LOCAL_CONFIG}" ]]; then
   JAVA_ARGS+=("--spring.config.additional-location=file:${LOCAL_CONFIG}")
 fi
